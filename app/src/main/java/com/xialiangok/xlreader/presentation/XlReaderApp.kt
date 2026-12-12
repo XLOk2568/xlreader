@@ -38,6 +38,9 @@ import com.xialiangok.xlreader.data.file.defaultRootPath
 import com.xialiangok.xlreader.data.file.appDataDir
 import com.xialiangok.xlreader.data.file.findLatestMarkerTarget
 import com.xialiangok.xlreader.data.file.hasAllFilesAccess
+import com.xialiangok.xlreader.data.file.migrateLegacyDirInfo
+import com.xialiangok.xlreader.data.file.resolveEpubCacheDir
+import com.xialiangok.xlreader.data.file.saveCacheDir
 import com.xialiangok.xlreader.data.file.listDirectory
 import com.xialiangok.xlreader.data.file.parentWithinRoot
 import com.xialiangok.xlreader.data.file.writeEpubSorting
@@ -98,7 +101,7 @@ sealed interface Route {
     /** 主题设置页: 从设置页的「主题设置」进来. */
     data object Theme : Route
 
-    /** 无线局域网设置页: 显示局域网文件管理的地址 / 端口 / 密码. */
+    /** 无线局域网设置页: 只改局域网文件管理的登录密码. */
     data object LanIp : Route
     data object About : Route
     data object Licenses : Route
@@ -209,9 +212,16 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
      * 上次打开的那本 epub 的路径，启动时读一次就够。
      *
      * 它和 [browserDir] 是两码事：目录照旧由上次浏览的位置决定，这份路径只用来给文件列表
-     * 做定位（和书并排的 `xlrLatest.txt` 万一被删了，退回定位到这本书上）。
+     * 做定位（和书并排的 `DirInfo.xlr` 里的 `lastflie` 万一没了，退回定位到这本书上）。
      */
     val lastBookPath = remember { store.readLastBookPath() }
+
+    // 老版本把「最近打开」和 epub 顺序写在 xlrLatest.txt / epubsorting.txt.xlr 里；
+    // 启动时把上次浏览的那个目录转成 DirInfo.xlr 并把那两个文件删掉（只迁移这两个）。
+    // 这条只跑一次：迁移完再把老数据从备份里还原回来重跑一遍，撞上已有的 DirInfo.xlr 就会发疯。
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { runCatching { migrateLegacyDirInfo(File(browserDir)) } }
+    }
 
     // 文件列表要显示的内容（条目 + 「最近打开」那一项）放在根组件，不放在页面里：
     // 进阅读页 / 设置页 / 关于页时文件列表会离开组合，状态留在页面里的话回来时要重新读一遍，
@@ -246,7 +256,7 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
     LaunchedEffect(browserDir, browserRevision) {
         val loaded = withContext(Dispatchers.IO) {
             val listed = listDirectory(File(browserDir))
-            // 优先信 epub 旁边那份 xlrLatest.txt；标记不在、或它指的书已经不在这个目录里
+            // 优先信和书并排那份 DirInfo.xlr 的 lastflie；它不在、或指的书已经不在这个目录里
             // （被删 / 改名 / 挪走），再退回上次打开路径 —— 但同样必须能在列表里找到才作数。
             val marked = findLatestMarkerTarget(File(browserDir), listed)?.path
             val last = lastBookPath?.takeIf { path -> listed.any { it.path == path } }
@@ -261,7 +271,7 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
      * 这一次进文件列表要不要自动定位到「最近打开」的那本书（滚到它上面并把它染紫）。
      *
      * 启动后第一次进文件列表要定位；之后**打开子文件夹**、**从阅读页返回文件列表**
-     * 也重新置位 —— 打开的目录（或刚读完的那本书所在的目录）里有有效的 `xlrLatest.txt`
+     * 也重新置位 —— 打开的目录（或刚读完的那本书所在的目录）里有有效的 `DirInfo.xlr`
      * 时，就滚到那本书上，而不是只把名字染成紫色。
      * 点「上一级」往上走、从设置页 / 关于页回来时都**不**重新置位：
      * 前者不该被跳走，后者要的是「保持原来的滚动位置」。
@@ -319,6 +329,14 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
     var request by remember { mutableStateOf<BookRequest?>(null) }
     var requestToken by remember { mutableIntStateOf(0) }
 
+    /**
+     * 当前这本书的解压目录 (`xlrcache/时间戳`)。
+     *
+     * 打开时从 `DirInfo.xlr` 认出来, 路径解析不出来时按它兜底; 解析完之后
+     * [EpubBook.dir] 才是准的 —— 用 `book.dir ?: cacheDir` 的地方读进度就是为此.
+     */
+    var cacheDir by remember { mutableStateOf<File?>(null) }
+
     // 正文页随时把「现在读到哪一条」报上来。这里刻意不在组合里读它，
     // 所以滚动时的上报不会引起重组，只在离开正文页时用来补一次落盘。
     var lastPosition by remember { mutableStateOf<ReadingPosition?>(null) }
@@ -331,7 +349,7 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
     /** 发起一次打开动作。token 递增，保证 LaunchedEffect 一定会重新跑。 */
     fun requestBook(path: String, action: BookAction) {
         // 换书时把上一次的位置报告清掉，免得刚进新书、正文页还没上报时
-        // 拿上一本书的位置写进新书的 history.txt。
+        // 拿上一本书的位置写进新书的 bookinfo.xlr。
         lastPosition = null
         // 上一本书的阅读菜单状态（从菜单进目录、留在目录里返回）同样不能带过来。
         readerMenuVisible = false
@@ -471,30 +489,31 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
     /**
      * 把「现在读到哪一条」立刻落盘一次。
      *
-     * 写 history.txt 的时机一共四处：加载完一章 500ms（仅一次）、单击正文弹出菜单、切换章节、
+     * 写 bookinfo.xlr 的时机一共四处：加载完一章 500ms（仅一次）、单击正文弹出菜单、切换章节、
      * 离开正文页；后三处都调到这里，打开目录 / 返回文件列表 / 系统返回手势也走同一笔，
      * 所以从哪个口子离开都一样。**滚动本身不写盘。**
      *
      * 落盘用根组件的作用域：正文页自己的协程活不过这一次切页（一离开组合就被取消），
-     * 最后那一刻的位置可能还没写进 history.txt。
+     * 最后那一刻的位置可能还没写进 bookinfo.xlr。
      * 位置必须属于当前这一章：正文页刚进来还没上报时留在 lastPosition 里的
      * 可能是上一章的位置，写回去会把进度倒退回上一章。
      */
     fun saveProgressOnLeave(book: EpubBook, chapterIndex: Int) {
+        val dir = book.dir ?: cacheDir ?: return
         lastPosition
             ?.takeIf { it.chapter == chapterIndex }
             ?.let { position ->
-                appScope.launch(Dispatchers.IO) { ReadHistory.save(book.dir, position) }
+                appScope.launch(Dispatchers.IO) { ReadHistory.save(dir, position) }
             }
     }
 
     /**
      * 记下「最近打开的这本 epub」。
      *
-     * 三件事一起做：在 epub 所在目录里写一份 `xlrLatest.txt`（内容就是它的**文件名**，
+     * 三件事一起做：在 epub 所在目录的 `DirInfo.xlr` 里写 `lastflie`（内容就是它的**文件名**，
      * 每次整文件覆写 —— 启动时靠它按文件名认出并定位这本 epub），
-     * 把这本书排到 `epubsorting.txt.xlr` 的第一位（文件列表的 epub 顺序照它来），
-     * 再把完整路径记进本地设置：标记被删掉或挪走时，启动定位还能退回这本书上。
+     * 把这本书排到 `sorting` 的第一位（文件列表的 epub 顺序照它来），
+     * 再把完整路径记进本地设置：记录被删掉或书被挪走时，启动定位还能退回这本书上。
      *
      * 和阅读进度一样用根组件的作用域落盘：离开正文页时页面自己的协程已经被取消，
      * 但这一笔写完才算真的「离开这本书」。
@@ -506,7 +525,7 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
                 writeLatestMarker(source)
                 writeEpubSorting(source)
             }
-            // 顺序文件刚改过: 让文件列表重新读一遍目录, epub 的先后立刻跟着变.
+            // 顺序刚改过: 让文件列表重新读一遍目录, epub 的先后立刻跟着变.
             browserRevision += 1
         }
     }
@@ -562,7 +581,7 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
         val parsed = parseBook(file)
         bookState = parsed
         if (parsed is BookState.Ready) {
-            route = Route.Chapter(resumeChapter(parsed.book))
+            route = Route.Chapter(resumeChapter(parsed.book, cacheDir))
         }
     }
 
@@ -591,9 +610,25 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
             // 一起放在 IO 线程：以前 isUpToDate 是在主线程上跑的，
             // 光是那几次 file stat 就够让点击到「正在读取」之间卡一下。
             BookAction.Prepare -> {
-                val (extractStatus, upToDate) = withContext(Dispatchers.IO) {
+                val checked = withContext(Dispatchers.IO) {
+                    // 老版本的两个文件先并成 DirInfo.xlr, 再判断缓存是哪一个 (见 EpubExtractor).
+                    file.parentFile?.let { migrateLegacyDirInfo(it) }
                     val status = EpubExtractor.status(file)
-                    status to (status == ExtractStatus.Complete && EpubExtractor.isUpToDate(file))
+                    val upToDate = status == ExtractStatus.Complete && EpubExtractor.isUpToDate(file)
+                    // 认出来的解压目录先记进 DirInfo.xlr: 老版本走的是同名目录, 要等第一次
+                    // 更新缓存才挪进 xlrcache, 在那之前先让目录信息指对地方.
+                    val cacheDir = if (status == ExtractStatus.Complete) {
+                        EpubExtractor.cacheDirFor(file).also { saveCacheDir(file, it) }
+                    } else {
+                        null
+                    }
+                    Triple(status, upToDate, cacheDir)
+                }
+                val extractStatus = checked.first
+                val upToDate = checked.second
+                // 认不出来就退回「按 DirInfo 推出来的那个路径」, 不把上一本书的留着.
+                cacheDir = checked.third ?: withContext(Dispatchers.IO) {
+                    runCatching { resolveEpubCacheDir(file) }.getOrNull()
                 }
 
                 when (extractStatus) {
@@ -739,6 +774,7 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
 
                         is BookState.Ready -> ChapterListScreen(
                             book = state.book,
+                            cacheDir = cacheDir ?: state.book.dir,
                             // 在目录里直接挑了别的章节：这是「打开某一章」，不是「关掉目录」，
                             // 所以菜单状态一并清掉，别让菜单莫名其妙地弹出来。
                             onOpenChapter = {
@@ -791,6 +827,7 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
                         ChapterScreen(
                             book = state.book,
                             chapterIndex = current.index,
+                            cacheDir = cacheDir ?: state.book.dir,
                             preferences = preferences,
                             onPreferencesChange = updatePreferences,
                             onOpenChapter = { route = Route.Chapter(it) },
@@ -874,6 +911,7 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
 
                 Route.LanIp -> LanIpScreen(
                     dataDirPath = remember { appDataDir(context).absolutePath },
+                    debug = preferences.debug,
                     onBack = { route = Route.Settings },
                 )
 
@@ -900,8 +938,8 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
 
                 Route.SettingsImport -> SettingsImportScreen(
                     sourceDirPath = rootPath,
-                    // 导入是覆盖：内存里那份 SharedPreferences 已经由导入逻辑写回新值，
-                    // 这里重新读一次，界面立刻换成导入后的设置。
+                    // 导入是覆盖: 设置文件已经被整个数据目录的还原覆盖成新内容,
+                    // 这里重新读一次, 界面立刻换成导入后的设置.
                     onImported = {
                         preferences = store.read()
                         themeSet = store.readThemes()
@@ -1018,6 +1056,7 @@ fun XlReaderApp(store: SettingsStore, incomingUri: Uri? = null) {
                 // 关掉这一页 = 停服务, 回到文件列表. 目录内容可能被手机改过, 回来重新列一遍.
                 Route.LanFileManager -> LanFileManagerScreen(
                     dirPath = browserDir,
+                    debug = preferences.debug,
                     onClose = {
                         browserRevision += 1
                         route = Route.Browser
@@ -1068,11 +1107,13 @@ private suspend fun parseBook(file: File): BookState = try {
  * 章号可能因为换了版本而对不上（`.xlreader_index` 代次号变了），越界就当没有进度 ——
  * 这一步的容错口径和目录页的「继续阅读」卡片保持一致。
  */
-private suspend fun resumeChapter(book: EpubBook): Int =
-    withContext(Dispatchers.IO) { ReadHistory.load(book.dir) }
+private suspend fun resumeChapter(book: EpubBook, fallbackDir: File?): Int {
+    val dir = book.dir ?: fallbackDir ?: return 0
+    return withContext(Dispatchers.IO) { ReadHistory.load(dir) }
         ?.takeIf { it.chapter in 0 until book.chapterCount }
         ?.chapter
         ?: 0
+}
 
 /**
  * 把外部传入的 Uri 变成一个可随机读取的文件。

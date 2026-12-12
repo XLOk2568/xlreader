@@ -1,5 +1,8 @@
 package com.xialiangok.xlreader.data.epub
 
+import com.xialiangok.xlreader.data.file.dirInfoFile
+import com.xialiangok.xlreader.data.file.findDirInfoOwner
+import com.xialiangok.xlreader.data.file.migrateLegacyDirInfo
 import java.io.File
 import java.net.URLDecoder
 import java.util.zip.ZipFile
@@ -26,7 +29,9 @@ object EpubParser {
         // 已经解压过：先看解压目录里的解析索引，命中就**连原 epub 都不用打开**。
         // 这才是「第二次打开也该和第一次一样快」的关键：解压结果本来就在磁盘上，
         // 慢的是每次重新开 ZIP、读 OPF、读目录并跑一遍正则。
-        val cachedDir = EpubExtractor.targetDirFor(epubFile)
+        // 解压目录是 xlrcache/时间戳, 具体哪个由并排的 DirInfo.xlr 决定.
+        epubFile.parentFile?.let { migrateLegacyDirInfo(it) }
+        val cachedDir = EpubExtractor.cacheDirFor(epubFile)
         val cachedGeneration = EpubExtractor.generationOf(cachedDir)
         if (cachedGeneration != null) {
             EpubIndex.load(cachedDir, cachedGeneration)?.let { cached ->
@@ -96,6 +101,7 @@ object EpubParser {
     private fun buildBook(epubFile: File, dir: File, data: IndexData): EpubBook = EpubBook(
         sourceFile = epubFile,
         dir = dir,
+        dirInfoOwner = dirInfoOwnerOf(epubFile),
         title = data.title,
         author = data.author,
         chapterTitles = data.chapterTitles,
@@ -104,13 +110,27 @@ object EpubParser {
     )
 
     /**
+     * 这本 epub 在 `DirInfo.xlr` 里登记在哪一层目录下.
+     *
+     * 正常情况下是它自己所在的那层. 子目录里放着的书既没有自己的记录、也没有原书路径可比时,
+     * 往上找最近的一份 DirInfo, 于是「更新缓存」仍能接着原来那个 `xlrcache/时间戳` 往下写.
+     */
+    private fun dirInfoOwnerOf(epubFile: File): File {
+        val parent = epubFile.parentFile ?: return epubFile
+        if (dirInfoFile(parent).isFile) return parent
+        return findDirInfoOwner(parent) ?: parent
+    }
+
+    /**
      * 读取某一章的内容块（耗时操作，请在 IO 线程调用）。
      *
      * 内容已经解压成普通文件，所以这里只是一次文件读取 + 一次标签扫描。
      */
     internal fun loadChapter(book: EpubBook, index: Int): List<EpubBlock> {
         val path = book.chapterPaths.getOrNull(index) ?: return emptyList()
-        val file = File(book.dir, path)
+        // dir 为空只会出现在「还没认出来是哪个缓存目录」的那一瞬, 这时本来就该重新打开一次书.
+        val dir = book.dir ?: throw EpubParseException("还没找到这本书的解压目录")
+        val file = File(dir, path)
         if (!file.isFile) throw EpubParseException("这一章的源文件缺失：$path")
 
         val baseDir = path.substringBeforeLast('/', "")
@@ -123,7 +143,7 @@ object EpubParser {
 
                 is RawBlock.Image -> {
                     val resolved = resolvePath(baseDir, block.src)
-                    val imageFile = imageFileIn(book.dir, resolved)
+                    val imageFile = imageFileIn(dir, resolved)
                     // 给用户看的还是书里写的那个名字，不带我们加的解压后缀。
                     val displayName = resolved.substringAfterLast('/')
                     when {

@@ -1,26 +1,25 @@
 package com.xialiangok.xlreader.data
 
 import android.content.Context
-import androidx.core.content.edit
 import java.io.File
 import java.util.concurrent.Executors
 
 /**
  * 阅读偏好设置.
  *
- * 2026-10-31 起: 字号 / 边距 / 时间 UI / 上次目录 / 常亮 / 屏幕亮度写进
- * 私有数据目录根部的 `xlreader_settings.txt.xlr`; 颜色写进
- * `xlreader_settings_theme.txt.xlr`. 文件是普通文本, 用户可以直接改.
+ * 2026-11-14 起: 字号 / 边距 / 时间 UI / 上次目录 / 上次打开的书 / 常亮 / 屏幕亮度 / 调试日志
+ * 写进私有目录 `shared_prefs` 里的 `xlreader_settings.txt.xlr`; 颜色写进同目录的
+ * `xlreader_settings_theme.txt.xlr`. 两份都是 JSON, 用户可以直接改.
  *
- * 只剩两样还留在 SharedPreferences: 最近打开的书路径 (只是文件列表的兜底定位,
- * 不在设置文件格式里) 与体感手势 (SenseStore 自己那份).
+ * 不再使用 SharedPreferences 的 `xlreader_settings.xml`: 最近打开的书路径也搬进了设置文件
+ * ([ScreenSettings.lastBookPath]). 体感手势仍由 SenseStore 用自己那份 SharedPreferences 存.
  */
 class SettingsStore(context: Context) {
 
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val settingsFile = File(appContext.dataDir, SETTINGS_FILE_NAME)
-    private val themeFile = File(appContext.dataDir, THEME_FILE_NAME)
+    private val prefsDir = File(appContext.dataDir, SHARED_PREFS_DIR)
+    private val settingsFile = File(prefsDir, SETTINGS_FILE_NAME)
+    private val themeFile = File(prefsDir, THEME_FILE_NAME)
     private val ioLock = Any()
 
     /**
@@ -67,6 +66,7 @@ class SettingsStore(context: Context) {
             keepScreenOn = value.keepScreenOn,
             timeDisplay = value.timeDisplay,
             screenBrightness = value.screenBrightness,
+            debug = value.debug,
         )
         writeText(settingsFile, screenSettingsText(screen))
     }
@@ -85,6 +85,9 @@ class SettingsStore(context: Context) {
     /** 上次浏览的目录, 没记录过 (或那本目录已经被删了) 返回 null. */
     fun readBrowserDir(): String? = loadScreenSettings().latestPath
 
+    /** 调试日志开关是不是开着; 崩溃处理器在写日志前会读一次. */
+    fun isDebugEnabled(): Boolean = loadScreenSettings().debug
+
     /**
      * 记下当前浏览的目录, 下次启动直接回到这里.
      *
@@ -101,14 +104,17 @@ class SettingsStore(context: Context) {
      * 最近一次打开的那本 epub, 没记录过返回 null.
      *
      * 这**不是**「上次停在哪个目录」的替代品, 目录走 [readBrowserDir] (设置文件里的 latestpath).
-     * 它只用来给文件列表做一次启动定位, 和书并排的 xlrLatest.txt 万一被删了,
+     * 它只用来给文件列表做一次启动定位, 和书并排的 DirInfo.xlr 万一被删了,
      * 还能退回「上次打开的那本书」这个位置.
      */
-    fun readLastBookPath(): String? = prefs.getString(KEY_LAST_BOOK, null)
+    fun readLastBookPath(): String? = loadScreenSettings().lastBookPath
 
     /** 记下最近一次打开的 epub. */
     fun saveLastBookPath(path: String) {
-        prefs.edit { putString(KEY_LAST_BOOK, path) }
+        val screen = loadScreenSettings().copy(lastBookPath = path)
+        writer.execute {
+            runCatching { writeText(settingsFile, screenSettingsText(screen)) }
+        }
     }
 
     private fun loadScreenSettings(): ScreenSettings {
@@ -116,14 +122,30 @@ class SettingsStore(context: Context) {
         return runCatching { readScreenSettings(settingsFile) }.getOrElse { ScreenSettings() }
     }
 
+    /** 首次运行 (或刚从旧版本升级) 时把设置文件建出来; 旧位置的文本格式会迁移成 JSON. */
     private fun ensureSettingsFile() {
-        if (settingsFile.exists()) return
-        writeText(settingsFile, screenSettingsText(ScreenSettings()))
+        if (settingsFile.isFile) return
+        val legacy = File(appContext.dataDir, SETTINGS_FILE_NAME)
+        val value = if (legacy.isFile) {
+            runCatching { readScreenSettings(legacy) }.getOrElse { ScreenSettings() }
+        } else {
+            ScreenSettings()
+        }
+        writeText(settingsFile, screenSettingsText(value))
+        // 迁移成功才删旧的; 写失败时旧文件留着, 下次启动还能再迁移一次.
+        if (settingsFile.isFile) legacy.delete()
     }
 
     private fun ensureThemeFile() {
-        if (themeFile.exists()) return
-        writeText(themeFile, themeSetText(ReaderThemeSet.Default))
+        if (themeFile.isFile) return
+        val legacy = File(appContext.dataDir, THEME_FILE_NAME)
+        val value = if (legacy.isFile) {
+            runCatching { readThemeSet(legacy) }.getOrElse { ReaderThemeSet.Default }
+        } else {
+            ReaderThemeSet.Default
+        }
+        writeText(themeFile, themeSetText(value))
+        if (themeFile.isFile) legacy.delete()
     }
 
     /**
@@ -133,6 +155,7 @@ class SettingsStore(context: Context) {
     private fun writeText(file: File, text: String) {
         synchronized(ioLock) {
             runCatching {
+                file.parentFile?.mkdirs()
                 val temp = File(file.parentFile, file.name + ".tmp")
                 temp.writeText(text)
                 if (!temp.renameTo(file)) {
@@ -141,11 +164,5 @@ class SettingsStore(context: Context) {
                 }
             }
         }
-    }
-
-    companion object {
-        private const val PREFS_NAME = "xlreader_settings"
-        // 最近一次打开的 epub, 仅用于启动时在文件列表里定位 (见 readLastBookPath).
-        private const val KEY_LAST_BOOK = "last_book_path"
     }
 }

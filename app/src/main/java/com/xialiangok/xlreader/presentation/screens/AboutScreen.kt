@@ -2,8 +2,10 @@ package com.xialiangok.xlreader.presentation.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
@@ -62,7 +64,7 @@ fun AboutScreen(
         }
         item {
             Text(
-                text = "版本 1.0.2611.42\n最低支持 Android 11",
+                text = "版本 1.0.2611.49\n最低支持 Android 11",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth(),
@@ -71,7 +73,7 @@ fun AboutScreen(
         }
         item {
             Text(
-                text = "极简，流畅，自定义，体感，免费，开源",
+                text = "极简 · 离线 · 开源",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center
@@ -79,7 +81,7 @@ fun AboutScreen(
         }
         item {
             Text(
-                text = "电子书来自你自己的设备存储，应用不内置任何电子书，全程离线",
+                text = "不内置书源, 全程离线",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth(),
@@ -91,9 +93,9 @@ fun AboutScreen(
                 text = "1.新增主题设置,并对外观优化\n"+
                         "2.新增自定义颜色和边距了\n"+
                         "3.支持quickjs插件功能\n"+
-                        "4.新增局域网文件管理自定义IP功能\n"+
-                        "5.优化了体积"+
-                        "6.支持.txt预览"+
+                        "4.新增局域网文件管理密码设置\n"+
+                        "5.优化了体积\n"+
+                        "6.支持.txt预览\n"+
                         "相较于1.0.2611.31版本",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

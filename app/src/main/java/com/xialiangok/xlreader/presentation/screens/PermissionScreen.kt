@@ -30,17 +30,8 @@ fun PermissionScreen(
         }
         item {
             Text(
-                text = "XLreader 要浏览你手表上的电子书，需要「所有文件访问」权限。",
+                text = "读电子书需要「所有文件访问」权限",
                 style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        item {
-            Text(
-                text = "应用本身不访问互联网、不上传任何文件；这个权限只用于读取你指定的目录和 epub。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -54,18 +45,8 @@ fun PermissionScreen(
         }
         item {
             Button(onClick = onRecheck, modifier = Modifier.fillMaxWidth(), shape = RectangleShape, colors = readerButtonColors(), border = readerButtonBorder()) {
-                Text("已授权，重新检查", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                Text("重新检查", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
-        }
-
-        item {
-            Text(
-                text = "授权路径：设置 → 应用 → XLreader → 所有文件访问",
-                style = MaterialTheme.typography.bodyExtraSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

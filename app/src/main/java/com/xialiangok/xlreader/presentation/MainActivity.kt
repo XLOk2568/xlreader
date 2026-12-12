@@ -33,11 +33,19 @@ class MainActivity : ComponentActivity() {
      *
      * 手表上没法连 adb 看 logcat, 闪退时只能靠这个文件知道崩在哪; 只记录不接管,
      * 进程照样会被系统杀掉, 不会把崩溃变成「卡住不动」.
+     *
+     * 2026-11-14 起受设置页的「调试日志」开关控制: 关着时连崩溃堆栈也不写.
+     * 开关值每次都从设置文件现读, 刚在设置页打开就能生效.
      */
     private fun installCrashLogger() {
+        val store = SettingsStore(applicationContext)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            runCatching { appendAppLog(applicationContext, "未捕获异常 thread=${thread.name}", throwable) }
+            runCatching {
+                if (store.isDebugEnabled()) {
+                    appendAppLog(applicationContext, "未捕获异常 thread=${thread.name}", throwable)
+                }
+            }
             previous?.uncaughtException(thread, throwable)
         }
     }

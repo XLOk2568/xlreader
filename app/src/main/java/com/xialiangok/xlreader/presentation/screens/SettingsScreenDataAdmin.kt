@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,6 +37,7 @@ import com.xialiangok.xlreader.data.file.exportSettings
 import com.xialiangok.xlreader.data.file.formatSize
 import com.xialiangok.xlreader.data.file.importSettings
 import com.xialiangok.xlreader.data.file.listDataDirectory
+import com.xialiangok.xlreader.presentation.theme.LocalReaderPreferences
 import com.xialiangok.xlreader.presentation.theme.readerButtonBorder
 import com.xialiangok.xlreader.presentation.theme.readerButtonColors
 import com.xialiangok.xlreader.presentation.theme.readerCardBorder
@@ -150,7 +153,7 @@ fun SettingsDataAdminScreen(
         if (!loading && entries.isEmpty()) {
             item {
                 Text(
-                    text = "这个目录是空的。",
+                    text = "空目录",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -205,7 +208,7 @@ fun SettingsDataAdminScreen(
                 text = if (selectedFile != null) {
                     "已选中：${selectedFile.name}"
                 } else {
-                    "单击一个文件来选中它。"
+                    "单击文件选中"
                 },
                 style = MaterialTheme.typography.bodyExtraSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -320,16 +323,20 @@ fun SettingsDataAdminScreen(
         }
     }
 
-    // 「复制到哪儿」的询问框：点「复制」后弹出来，三行从上到下铺开
-    // （问题文字 + 两个目的地），上下各留 32dp、行与行之间 6dp，按钮撑满宽度、文字居中。
+    // 「复制到哪儿」的询问框：点「复制」后弹出来，几行从上到下铺开
+    // （问题文字 + 两个目的地），按钮撑满宽度、文字居中。
+    // 底色取主题的背景色, 上下留白取设置里的上下边距 (原来是写死的 surfaceContainer + 32dp),
+    // 内容比屏幕高时靠 verticalScroll 自己滚, 不许被裁掉.
     val copySource = choosingDestination
     if (copySource != null) {
         Dialog(onDismissRequest = { choosingDestination = null }) {
+            val prefs = LocalReaderPreferences.current
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(vertical = 32.dp),
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(top = prefs.marginTop.dp, bottom = prefs.marginBottom.dp)
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -373,7 +380,8 @@ fun SettingsDataAdminScreen(
         }
     }
 
-    // .txt / .xlr: 选中之后顺带问一句「直接阅读 / 使用插件」, 插件那一项现在是空的.
+    // .txt / .xlr: 选中之后顺带问一句「直接阅读 / 使用插件」; 数据目录页没有插件入口,
+    // 不传 onUsePlugin, 那一项保持置灰.
     val textFile = choosingTextFile
     if (textFile != null) {
         TextFileOpenDialog(
@@ -430,8 +438,7 @@ fun SettingsImportScreen(
         item {
             Text(
                 // 说清楚后果：导入是覆盖，不合并。
-                text = "单击一个 zip 就解压还原，同名文件会被直接覆盖。" +
-                    "导出设置生成的 zip 就放在这个目录里。",
+                text = "单击 zip 还原, 同名文件直接覆盖",
                 style = MaterialTheme.typography.bodyExtraSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -442,7 +449,7 @@ fun SettingsImportScreen(
         if (!loading && entries.isEmpty()) {
             item {
                 Text(
-                    text = "这个目录里没有 .zip 文件。\n先用「导出设置」生成一个，或自己把备份放进来。",
+                    text = "这里没有 .zip, 先用「导出设置」",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,

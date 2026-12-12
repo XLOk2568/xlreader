@@ -49,7 +49,9 @@ import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListSubHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import com.xialiangok.xlreader.data.TimeDisplay
 import com.xialiangok.xlreader.data.file.FileEntry
+import com.xialiangok.xlreader.data.file.appDataDir
 import com.xialiangok.xlreader.data.file.displayPath
 import com.xialiangok.xlreader.data.file.formatSize
 import com.xialiangok.xlreader.data.file.isEpub
@@ -57,8 +59,17 @@ import com.xialiangok.xlreader.data.file.isReadableBook
 import com.xialiangok.xlreader.data.file.parentWithinRoot
 import com.xialiangok.xlreader.data.file.renameEntry
 import com.xialiangok.xlreader.data.file.transferEntry
+import com.xialiangok.xlreader.data.lan.QuickClassifyConfig
 import com.xialiangok.xlreader.data.lan.checkLanFileManagerWifi
-import com.xialiangok.xlreader.data.plugin.pluginsDir
+import com.xialiangok.xlreader.data.lan.dedupeQuickClassifyFolders
+import com.xialiangok.xlreader.data.lan.readQuickClassifyConfig
+import com.xialiangok.xlreader.data.lan.writeQuickClassifyConfig
+import com.xialiangok.xlreader.data.plugin.InstalledPlugin
+import com.xialiangok.xlreader.data.plugin.PluginConfirmController
+import com.xialiangok.xlreader.data.plugin.installPluginZip
+import com.xialiangok.xlreader.data.plugin.listInstalledPlugins
+import com.xialiangok.xlreader.data.plugin.pluginCompatibilityProblem
+import com.xialiangok.xlreader.data.plugin.runInstalledPlugin
 import com.xialiangok.xlreader.presentation.BindGestureActions
 import com.xialiangok.xlreader.presentation.centeredItemKey
 import com.xialiangok.xlreader.presentation.findActivity
@@ -84,10 +95,10 @@ import java.io.File
  * 其余文件留给选择 / 重命名 / 插件模式管理.
  * 点目录进去，点 epub 直接开读。
  *
- * 条目分三段: PATH (子文件夹) / EPUB (电子书, 顺序照目录里的 `epubsorting.txt.xlr`) / FILES (其余文件);
+ * 条目分三段: PATH (子文件夹) / EPUB (电子书, 顺序照目录里 `DirInfo.xlr` 的 `sorting`) / FILES (其余文件);
  * 某一段没有内容时连标题一起不显示, 空的目录就只剩一句提示。
  *
- * 目录里若有和书并排的 `xlrLatest.txt`（里面记着上次打开的那本 epub 的名字），
+ * 目录里若有和书并排的 `DirInfo.xlr`（`lastflie` 记着上次打开的那本 epub 的名字），
  * 它指向的那本 epub 会被标出来, 进来这个目录时列表也自动滚到它上面;
  * 标记文件自己不作为条目出现。
  *
@@ -133,6 +144,8 @@ fun HomeScreen(
 ) {
     val currentDir = remember(dirPath) { File(dirPath) }
     val parent = remember(dirPath) { parentWithinRoot(currentDir) }
+    // 顶部时间行能不能当切换开关: PhoneUI / None 才行 (WearUI 是库画的弧线时间, 塞不进三角).
+    val timeToggle = LocalReaderPreferences.current.timeDisplay != TimeDisplay.Wear
     val folderCount = entries.count { it.isDirectory }
     val fileCount = entries.size - folderCount
 
@@ -140,8 +153,9 @@ fun HomeScreen(
     val folders = entries.filter { it.isDirectory }
     val epubs = entries.filter { it.isEpub() }
     val otherFiles = entries.filter { !it.isDirectory && !it.isEpub() }
-    // 「添加插件+」的候选: 当前目录里除文件夹以外的全部文件 (各类文件都收, 不按扩展名筛).
-    val pluginCandidates = entries.filter { !it.isDirectory }
+    // 「添加插件+」的候选: 当前目录里的插件包 (.zip). 真正的清单 / 平台 / 版本校验
+    // 在 installPluginZip 里做, 这里先按扩展名收窄, 免得把普通文件也列进勾选列表.
+    val pluginCandidates = entries.filter { !it.isDirectory && it.name.endsWith(".zip", ignoreCase = true) }
 
     // 定位滚动要算 LazyColumn 里的真实下标: 标题 / 路径 / 计数 / 「上一级」, 再加各段标题.
     val sectionsStart = 3 + if (parent != null) 1 else 0
@@ -195,6 +209,14 @@ fun HomeScreen(
     var pluginPickedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     /** 点了 .txt / .xlr 之后弹出「直接阅读 / 使用插件」选择框的那个文件. */
     var choosingTextFile by remember { mutableStateOf<String?>(null) }
+    /** 「使用插件」选择框里要处理的文本文件; 非 null 就列出已装插件. */
+    var pluginChooserFile by remember { mutableStateOf<String?>(null) }
+    /** 已经装好的插件; 打开选择框时重新扫一遍 data/plugins. */
+    var installedPlugins by remember { mutableStateOf<List<InstalledPlugin>>(emptyList()) }
+    /** 插件列表还在读: 先显示「正在读取」, 免得闪一下「还没有安装插件」. */
+    var pluginsLoading by remember { mutableStateOf(false) }
+    /** 插件运行中要求确认 (比如覆盖同名 epub) 时, 由插件线程发起, 这里画框. */
+    val pluginConfirms = remember { PluginConfirmController() }
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -241,18 +263,21 @@ fun HomeScreen(
         }
     }
 
-    /** 把勾选的文件复制进 app 私有的 plugins 目录; 同名文件直接覆盖 (当作更新插件). */
+    /** 把勾选的 .zip 插件包解压进 app 私有的 plugins 目录, 目录名按 manifest 里的 folder 建. */
     fun addPickedPlugins() {
         val picked = pluginCandidates.filter { it.path in pluginPickedPaths }
-        if (picked.isEmpty()) return toast("先勾选要添加的文件")
+        if (picked.isEmpty()) return toast("先勾选要添加的插件包")
         scope.launch {
             val (added, firstError) = withContext(Dispatchers.IO) {
-                val targetDir = pluginsDir(context)
                 var ok = 0
                 var error: String? = null
                 for (entry in picked) {
-                    val failure = transferEntry(File(entry.path), targetDir, move = false)
-                    if (failure == null) ok++ else if (error == null) error = failure
+                    val failure = installPluginZip(context, File(entry.path))
+                    if (failure == null) {
+                        ok++
+                    } else if (error == null) {
+                        error = "${entry.name}: $failure"
+                    }
                 }
                 ok to error
             }
@@ -272,12 +297,53 @@ fun HomeScreen(
         }
     }
 
+    /**
+     * 用某个插件处理 [filePath].
+     *
+     * 插件通过 `xlreader.getCurrentDir()` 拿到当前目录, 通过 `xlreader.getSelectedFilesJson()`
+     * 拿到这个文件; 跑完重新列一遍目录, 新生成的文件马上出现在列表里.
+     */
+    fun runPlugin(plugin: InstalledPlugin, filePath: String) {
+        val problem = pluginCompatibilityProblem(context, plugin.manifest)
+        if (problem != null) return toast(problem)
+        val dir = currentDir
+        val file = File(filePath)
+        pluginChooserFile = null
+        toast("正在运行 ${plugin.manifest.name}…")
+        scope.launch {
+            runCatching { runInstalledPlugin(context, plugin, dir, listOf(file), pluginConfirms) }
+                .onSuccess {
+                    onFilesChanged()
+                    toast("${plugin.manifest.name} 运行完成")
+                }
+                .onFailure { toast("${plugin.manifest.name} 出错: ${it.message ?: "未知错误"}") }
+        }
+    }
+
     // 换目录就清掉勾选: 勾选只对当前这一屏的条目有意义, 复制 / 移动要的东西
     // 在点按钮那一刻已经进了剪贴板, 不会因为换目录而丢.
+    // 快速分类例外: 那份勾选就是文件里的分类清单, 挑文件夹本来就要翻好几个目录.
     LaunchedEffect(dirPath) {
-        selectedPaths = emptySet()
+        if (mode != FileMode.QuickClassify) selectedPaths = emptySet()
         pluginPicking = false
         pluginPickedPaths = emptySet()
+    }
+
+    // 进快速分类模式时把文件里已经存好的文件夹勾上: 想移出哪个就取消勾选, 再点「确认」写回文件.
+    LaunchedEffect(mode) {
+        if (mode != FileMode.QuickClassify) return@LaunchedEffect
+        val saved = withContext(Dispatchers.IO) {
+            readQuickClassifyConfig(appDataDir(context)).folders
+        }
+        selectedPaths = saved.toSet()
+    }
+
+    // 打开「使用插件」选择框时重新读一遍已装插件: 刚装好的插件不用重启 app 就能用.
+    LaunchedEffect(pluginChooserFile) {
+        if (pluginChooserFile == null) return@LaunchedEffect
+        pluginsLoading = true
+        installedPlugins = withContext(Dispatchers.IO) { listInstalledPlugins(context) }
+        pluginsLoading = false
     }
 
     // 要定位就滚到「最近打开」的那本 epub 上（启动后第一次进来、打开子文件夹、从阅读页回来）；
@@ -291,7 +357,7 @@ fun HomeScreen(
         onAutoLocated()
     }
 
-    // 「快速定位」: 滚到当前文件夹里 xlrLatest.txt 记着的那本书上 (就是被染色的那一本).
+    // 「快速定位」: 滚到当前文件夹里 DirInfo.xlr 记着的那本书上 (就是被染色的那一本).
     // 用 tick 而不是在按钮页里直接滚: 按钮页开着时文件列表不在组合里, 先关掉那一页,
     // 等列表重新组合好再由这里滚过去. 找不到书就只提示, 不做无意义的滚动.
     LaunchedEffect(locateTick) {
@@ -330,13 +396,53 @@ fun HomeScreen(
         }
     }
 
-    /** 单击左侧复选框: 选择模式可多选, 重命名模式只能留一个. */
+    /** 单击左侧复选框: 选择模式可多选, 重命名模式只能留一个, 快速分类只收文件夹. */
     fun toggleEntry(entry: FileEntry) {
         val checked = entry.path in selectedPaths
         selectedPaths = when (mode) {
             FileMode.Select -> if (checked) selectedPaths - entry.path else selectedPaths + entry.path
+            // 分类清单里存的只能是文件夹: 文件本体照常打开, 挂不上勾.
+            // 同一份清单里父目录已经勾上了就不再挂子目录 (父目录勾选时遍历它全部子文件夹),
+            // 反过来勾上父目录时把已勾的子目录收掉 —— 清单只留最大的那个父目录.
+            FileMode.QuickClassify -> when {
+                !entry.isDirectory -> selectedPaths
+                checked -> selectedPaths - entry.path
+                else -> {
+                    val path = File(entry.path).absolutePath
+                    val covered = selectedPaths.any { File(it).absolutePath.let(path::startsWith) }
+                    if (covered) {
+                        selectedPaths
+                    } else {
+                        selectedPaths
+                            .filterNot { File(it).absolutePath.startsWith(path) }
+                            .toSet() + entry.path
+                    }
+                }
+            }
+
             FileMode.Rename -> if (checked) emptySet() else setOf(entry.path)
             else -> selectedPaths
+        }
+    }
+
+    /** 把勾选的文件夹写进 shared_prefs 的快速分类清单 (局域网传文件时按它覆盖同名文件). */
+    fun saveQuickClassify() {
+        val dataDir = appDataDir(context)
+        scope.launch {
+            // 写之前统一去一次重: 手改过文件、或者以前存过 a/b/c 这种子目录, 有父目录时只留父目录.
+            val folders = withContext(Dispatchers.IO) {
+                dedupeQuickClassifyFolders(selectedPaths.toList())
+            }
+            val failure = withContext(Dispatchers.IO) {
+                writeQuickClassifyConfig(dataDir, QuickClassifyConfig(folders))
+            }
+            toast(
+                if (failure == null) {
+                    "已保存 ${folders.size} 个快速分类文件夹"
+                } else {
+                    "保存失败: $failure"
+                },
+            )
         }
     }
 
@@ -458,7 +564,12 @@ fun HomeScreen(
             entry = entry,
             highlighted = entry.path == locatedPath,
             // 选择 / 重命名模式下每项左侧都显示复选框, 勾就用设置里的当前章节颜色.
-            checkable = mode == FileMode.Select || mode == FileMode.Rename,
+            // 快速分类只给文件夹挂复选框: 清单里存的只能是文件夹.
+            checkable = when (mode) {
+                FileMode.Select, FileMode.Rename -> true
+                FileMode.QuickClassify -> entry.isDirectory
+                else -> false
+            },
             checked = entry.path in selectedPaths,
             onClick = { activateEntry(entry) },
             onToggleCheck = { toggleEntry(entry) },
@@ -494,6 +605,9 @@ fun HomeScreen(
 
                         FileMode.Rename -> item { ActionButton("重命名") { beginRename() } }
 
+                        // 快速分类: 勾选只是暂存, 点「确认」才真的写进 shared_prefs 的分类清单.
+                        FileMode.QuickClassify -> item { ActionButton("确认") { saveQuickClassify() } }
+
                         // 插件模式只列插件: 局域网管理文件 + 打开 data 目录 + 添加插件.
                         FileMode.Plugin -> {
                             if (pluginPicking) {
@@ -503,7 +617,7 @@ fun HomeScreen(
                                 if (pluginCandidates.isEmpty()) {
                                     item {
                                         Text(
-                                            text = "这个文件夹里没有文件可添加",
+                                            text = "这里没有 .zip 插件包",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center,
@@ -555,6 +669,13 @@ fun HomeScreen(
                 // 换目录时的「回到顶部」由根组件的 setBrowserDir 自己做。
                 resetKey = null,
                 listState = listState,
+                // 顶部时间行自己就是「进按钮页」的开关: 单击 ▽ 时间 ▽ 进按钮页.
+                // WearUI 时保留原来的悬浮按钮, 时间仍交给默认实现.
+                timeText = if (timeToggle) {
+                    { ReaderTimeToggle(expanded = false, onClick = { buttonsOpen = true }) }
+                } else {
+                    { ReaderTimeText() }
+                },
             ) {
         item {
             ListHeader {
@@ -602,8 +723,7 @@ fun HomeScreen(
         if (!loading && entries.isEmpty()) {
             item {
                 Text(
-                    text = "这个文件夹里既没有子文件夹，也没有文件。\n" +
-                        "把电子书传到手表后回到这里即可。",
+                    text = "空文件夹",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -627,11 +747,14 @@ fun HomeScreen(
             }
         }
 
-        // 悬浮按钮在两页都在, 只换图标.
-        HomeFloatingButton(
-            expanded = buttonsOpen,
-            onClick = { if (buttonsOpen) closeButtons() else buttonsOpen = true },
-        )
+        // 悬浮按钮只在 WearUI 那套时间下保留 (那时顶部时间行塞不进三角);
+        // PhoneUI / None 已经用顶部时间行切换, 不再画这个按钮.
+        if (!timeToggle) {
+            HomeFloatingButton(
+                expanded = buttonsOpen,
+                onClick = { if (buttonsOpen) closeButtons() else buttonsOpen = true },
+            )
+        }
     }
 
     // 重命名输入框: 用 ui.window.Dialog 自己画, 理由和数据管理页的询问框一样
@@ -639,58 +762,72 @@ fun HomeScreen(
     val renaming = renamingEntry
     if (renaming != null) {
         Dialog(onDismissRequest = { renamingEntry = null }) {
-            Column(
+            // 底色取主题的背景色 (而不是固定的 surfaceContainer), 上下留白取设置里的上下边距:
+            // 弹窗于是跟页面共用同一块底色, 内容也落在和页面一样的位置.
+            // 与删除确认框同一套: 整个弹窗内容放进列表, 装不下时靠列表自己滚, 不额外画滚动条.
+            val prefs = LocalReaderPreferences.current
+            LazyColumn(
+                state = rememberLazyListState(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(vertical = 32.dp),
+                    .background(MaterialTheme.colorScheme.background),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "重命名",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ReaderSurface)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    BasicTextField(
-                        value = renameText,
-                        onValueChange = { renameText = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.titleSmall.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                item { Spacer(Modifier.height(prefs.marginTop.dp)) }
+                item {
+                    Text(
+                        text = "重命名",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Button(
-                    onClick = { applyRename() },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RectangleShape,
-                    colors = readerButtonColors(),
-                    border = readerButtonBorder(),
-                ) {
-                    Text("确定", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ReaderSurface)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        BasicTextField(
+                            value = renameText,
+                            onValueChange = { renameText = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.titleSmall.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
-                Button(
-                    onClick = { renamingEntry = null },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RectangleShape,
-                    colors = readerButtonColors(),
-                    border = readerButtonBorder(),
-                ) {
-                    Text("取消", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                item {
+                    Button(
+                        onClick = { applyRename() },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RectangleShape,
+                        colors = readerButtonColors(),
+                        border = readerButtonBorder(),
+                    ) {
+                        Text("确定", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    }
                 }
+                item {
+                    Button(
+                        onClick = { renamingEntry = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RectangleShape,
+                        colors = readerButtonColors(),
+                        border = readerButtonBorder(),
+                    ) {
+                        Text("取消", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                item { Spacer(Modifier.height(prefs.marginBottom.dp)) }
             }
         }
     }
@@ -700,13 +837,14 @@ fun HomeScreen(
         // 手表屏高只有两百来 dp, 标题 + 两行按钮会顶出屏幕, 底部的「取消」被裁掉;
         // 所以把整个弹窗内容放进列表, 装不下时靠列表自己滚动看全, 不额外画滚动条.
         // 列表上下边距用首尾 Spacer 实现 (取设置里的上下边距), 不管装不装得下都留着.
+        // 底色也取主题的背景色, 跟页面同一块底, 不再用固定的 surfaceContainer.
         val prefs = LocalReaderPreferences.current
         Dialog(onDismissRequest = { confirmDelete = false }) {
             LazyColumn(
                 state = rememberLazyListState(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                    .background(MaterialTheme.colorScheme.background),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -722,7 +860,7 @@ fun HomeScreen(
                 }
                 item {
                     Text(
-                        text = "删除后不能恢复.",
+                        text = "删除后不能恢复",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -759,51 +897,63 @@ fun HomeScreen(
     // 开局域网文件管理前 Wi-Fi 检查没过: 说清原因, 并给一个直接去开 Wi-Fi 的按钮.
     if (wifiProblem != null) {
         Dialog(onDismissRequest = { wifiProblem = null }) {
-            Column(
+            // 底色 / 上下留白与上面的弹窗同一套: 主题背景色 + 设置里的上下边距, 内容高了可滚.
+            val prefs = LocalReaderPreferences.current
+            LazyColumn(
+                state = rememberLazyListState(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(vertical = 32.dp),
+                    .background(MaterialTheme.colorScheme.background),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "需要连接 Wi-Fi",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = wifiProblem ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = { openWifiSettings() },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RectangleShape,
-                    colors = readerButtonColors(),
-                    border = readerButtonBorder(),
-                ) {
-                    Text("打开 Wi-Fi 设置", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                item { Spacer(Modifier.height(prefs.marginTop.dp)) }
+                item {
+                    Text(
+                        text = "需要连接 Wi-Fi",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
-                Button(
-                    onClick = { wifiProblem = null },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RectangleShape,
-                    colors = readerButtonColors(),
-                    border = readerButtonBorder(),
-                ) {
-                    Text("取消", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                item {
+                    Text(
+                        text = wifiProblem ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
+                item {
+                    Button(
+                        onClick = { openWifiSettings() },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RectangleShape,
+                        colors = readerButtonColors(),
+                        border = readerButtonBorder(),
+                    ) {
+                        Text("打开 Wi-Fi 设置", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                item {
+                    Button(
+                        onClick = { wifiProblem = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RectangleShape,
+                        colors = readerButtonColors(),
+                        border = readerButtonBorder(),
+                    ) {
+                        Text("取消", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                item { Spacer(Modifier.height(prefs.marginBottom.dp)) }
             }
         }
     }
 
-    // .txt / .xlr: 先问一句「直接阅读 / 使用插件」, 插件那一项现在是空的.
+    // .txt / .xlr: 先问一句「直接阅读 / 使用插件」; 选插件后换成插件列表, 选中一个就用这个文件跑.
     val textFile = choosingTextFile
     if (textFile != null) {
         TextFileOpenDialog(
@@ -812,8 +962,195 @@ fun HomeScreen(
                 choosingTextFile = null
                 onOpenTextFile(textFile)
             },
+            onUsePlugin = {
+                choosingTextFile = null
+                pluginChooserFile = textFile
+            },
             onDismiss = { choosingTextFile = null },
         )
+    }
+
+    val pluginFile = pluginChooserFile
+    if (pluginFile != null) {
+        PluginChooserDialog(
+            fileName = File(pluginFile).name,
+            plugins = installedPlugins,
+            loading = pluginsLoading,
+            onPick = { runPlugin(it, pluginFile) },
+            onDismiss = { pluginChooserFile = null },
+        )
+    }
+
+    // 插件要求确认 (比如同名 epub 已存在) 时弹的框: 插件线程会一直等这里点完.
+    val pendingConfirm = pluginConfirms.pending
+    if (pendingConfirm != null) {
+        PluginConfirmDialog(
+            message = pendingConfirm.message,
+            onAnswer = { pluginConfirms.answer(it) },
+        )
+    }
+}
+
+/**
+ * 「使用插件」: 列出 data/plugins 里装好的插件, 点一个就用当前文件跑.
+ *
+ * 和文本打开框同一套外观: 主题背景色, 上下留白取设置里的上下边距, 内容多了自己滚.
+ */
+@Composable
+private fun PluginChooserDialog(
+    fileName: String,
+    plugins: List<InstalledPlugin>,
+    loading: Boolean,
+    onPick: (InstalledPlugin) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        val prefs = LocalReaderPreferences.current
+        LazyColumn(
+            state = rememberLazyListState(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            item { Spacer(Modifier.height(prefs.marginTop.dp)) }
+            item {
+                Text(
+                    text = fileName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            item {
+                Text(
+                    text = "选择插件",
+                    style = MaterialTheme.typography.bodyExtraSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (loading) {
+                item {
+                    Text(
+                        text = "读取插件…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else if (plugins.isEmpty()) {
+                item {
+                    Text(
+                        text = "没有装插件",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                item {
+                    Text(
+                        text = "插件模式 → 添加插件+",
+                        style = MaterialTheme.typography.bodyExtraSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else {
+                items(plugins, key = { it.dir.absolutePath }) { plugin ->
+                    Button(
+                        onClick = { onPick(plugin) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RectangleShape,
+                        colors = readerButtonColors(),
+                        border = readerButtonBorder(),
+                    ) {
+                        Text(
+                            text = plugin.manifest.name,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+            item {
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RectangleShape,
+                    colors = readerButtonColors(),
+                    border = readerButtonBorder(),
+                ) {
+                    Text("取消", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            item { Spacer(Modifier.height(prefs.marginBottom.dp)) }
+        }
+    }
+}
+
+/** 插件要求用户确认时弹的框; 两个按钮把结果交回插件线程. */
+@Composable
+private fun PluginConfirmDialog(message: String, onAnswer: (Boolean) -> Unit) {
+    Dialog(onDismissRequest = { onAnswer(false) }) {
+        val prefs = LocalReaderPreferences.current
+        LazyColumn(
+            state = rememberLazyListState(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            item { Spacer(Modifier.height(prefs.marginTop.dp)) }
+            item {
+                Text(
+                    text = "插件需要确认",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            item {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            item {
+                Button(
+                    onClick = { onAnswer(true) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RectangleShape,
+                    colors = readerButtonColors(),
+                    border = readerButtonBorder(),
+                ) {
+                    Text("继续", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            item {
+                Button(
+                    onClick = { onAnswer(false) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RectangleShape,
+                    colors = readerButtonColors(),
+                    border = readerButtonBorder(),
+                ) {
+                    Text("取消", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            item { Spacer(Modifier.height(prefs.marginBottom.dp)) }
+        }
     }
 }
 

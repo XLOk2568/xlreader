@@ -35,18 +35,22 @@ fun FileEntry.isEpub(): Boolean = !isDirectory && name.endsWith(".epub", ignoreC
  * 列出目录内容。
  *
  * 子目录与**所有**普通文件都列出来：文件浏览器兼做文件管理（选择 / 重命名 / 插件），
- * 只显示 epub 的话别的文件就管不到。隐藏文件（`.` 开头）、「最近打开」标记 [XLR_LATEST_MARKER_NAME]
- * 与 epub 顺序文件 [XLR_EPUB_SORTING_NAME] 仍然排除 —— 前者是系统 / 本应用的内部记录，
- * 后两者只给界面用，本身不该当成条目。
+ * 只显示 epub 的话别的文件就管不到。隐藏文件（`.` 开头）、目录信息文件 [DIR_INFO_NAME]
+ * （以及第一次迁移时可能还在的老版本 `xlrLatest.txt` / `epubsorting.txt.xlr`）仍然排除 ——
+ * 前者是系统 / 本应用的内部记录，后者只给界面用，本身不该当成条目。
+ * 解压目录都收在 [XLR_CACHE_DIR_NAME] 里，所以它照常作为一个普通文件夹出现，
+ * 点进去能看见每本书的缓存目录。
  * 没有权限或目录不可读时返回空列表（调用方负责提示权限）。
  */
 fun listDirectory(dir: File): List<FileEntry> {
+    migrateLegacyDirInfo(dir)
     val children = dir.listFiles() ?: return emptyList()
     val listed = children.asSequence()
         .filter {
             !it.name.startsWith(".") &&
-                it.name != XLR_LATEST_MARKER_NAME &&
-                it.name != XLR_EPUB_SORTING_NAME
+                it.name != DIR_INFO_NAME &&
+                it.name != LEGACY_LATEST_NAME &&
+                it.name != LEGACY_SORTING_NAME
         }
         .map { child ->
             if (child.isDirectory) {
@@ -106,8 +110,8 @@ fun transferEntry(source: File, targetDir: File, move: Boolean): String? {
 /**
  * 重命名一个条目, 返回 null 表示成功, 否则是给用户看的失败原因.
  *
- * 选中 epub 时把旁边同名的解压目录一起改名 —— 那个目录就是 EpubExtractor 的缓存
- * (名字是 epub 去掉扩展名), 不同步改的话改名后的书会被当成没有缓存、重新解压一遍.
+ * 选中 epub 时把它在 `DirInfo.xlr` 里的记录一起改到新名字上 —— 顺序、缓存路径、
+ * 「最近打开」都按文件名认书, 不跟着改的话改名后的书会被当成从没打开过.
  */
 fun renameEntry(source: File, newName: String): String? {
     val name = newName.trim()
@@ -117,17 +121,20 @@ fun renameEntry(source: File, newName: String): String? {
     val target = File(source.parentFile, name)
     if (target.absolutePath == source.absolutePath) return null
     if (target.exists()) return "$name 已经存在"
+    // 先读出来再改名: 记录里认的是旧文件名.
+    val dirInfo = source.parentFile?.let { readDirInfo(it) }
     if (!source.renameTo(target)) return "重命名失败"
-    if (source.isFile) {
-        val oldCache = File(source.parentFile, source.nameWithoutExtension)
-        if (oldCache.isDirectory) {
-            val newCache = File(target.parentFile, target.nameWithoutExtension)
-            if (newCache.absolutePath != oldCache.absolutePath &&
-                !oldCache.renameTo(newCache)
-            ) {
-                return "书已改名, 但解压目录改名失败"
-            }
-        }
+    if (source.isFile && dirInfo != null) {
+        val parent = source.parentFile ?: return null
+        writeDirInfo(
+            parent,
+            dirInfo.copy(
+                lastFile = if (dirInfo.lastFile == source.name) name else dirInfo.lastFile,
+                entries = dirInfo.entries.map {
+                    if (it.epubName == source.name) it.copy(epubName = name) else it
+                },
+            ),
+        )
     }
     return null
 }

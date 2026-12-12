@@ -103,7 +103,7 @@ fun ExtractingScreen(
         }
         item {
             Text(
-                text = "解压结果放在与原书同名的目录里，下次打开就能秒开。",
+                text = "正在解压",
                 style = MaterialTheme.typography.bodyExtraSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -151,26 +151,21 @@ fun CachePromptScreen(
         }
         item {
             Text(
-                text = "这本书之前已经解压过，可以直接打开。\n\n" +
-                    "「更新缓存」只把原文件里变了的章节和图片补解压进来，不会整本重来，" +
-                    "所以很快——原文件更新过时才需要。\n\n" +
-                    "「直接阅读」会记住当前版本，以后不再询问；" +
-                    "等原文件变了才会再问一次。\n\n" +
-                    "不管选哪个，阅读进度都不会丢。",
+                text = "要更新缓存吗",
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-
-        item {
-            Button(onClick = onKeep, modifier = Modifier.fillMaxWidth(), shape = RectangleShape, colors = readerButtonColors(), border = readerButtonBorder()) {
-                Text("直接阅读（不更新）", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-            }
-        }
+        
         item {
             Button(onClick = onRefresh, modifier = Modifier.fillMaxWidth(), shape = RectangleShape, colors = readerButtonColors(), border = readerButtonBorder()) {
                 Text("更新缓存", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        item {
+            Button(onClick = onKeep, modifier = Modifier.fillMaxWidth(), shape = RectangleShape, colors = readerButtonColors(), border = readerButtonBorder()) {
+                Text("直接阅读", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
         }
         item {

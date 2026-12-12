@@ -201,7 +201,7 @@ private fun centeredSelectableRow(listState: LazyListState, selectable: Set<Stri
  * @param sensorEnabled       体感手势总开关的当前值, 关掉时根组件不再注册传感器.
  * @param onSensorEnabledChange 拨动总开关后回写体感设置.
  * @param autoClick           上下翻页自动单击开关.
- * @param autoClickDelaySeconds 翻页停下后等多少秒自动单击 (0 = 立即).
+ * @param autoClickDelaySeconds 光标卡在菜单第一个 / 最后一个控件上、再翻一次之后等多少秒自动单击 (0 = 立即).
  */
 @Composable
 fun ReaderMenuOverlay(
@@ -233,9 +233,10 @@ fun ReaderMenuOverlay(
     var cursorRow by remember { mutableStateOf(ROW_CLOSE) }
     var cursorIndex by remember { mutableIntStateOf(0) }
 
-    // 自动单击只在翻过一次页之后才武装: 菜单刚打开时光标停在「关闭菜单」上, 不该自己点掉.
-    // 每次翻页都 +1, 让下面的倒计时从头开始, 也就取消了上一次还没落地的单击.
-    var autoClickArmed by remember { mutableStateOf(false) }
+    // 自动单击的确认步数: 0 = 光标还在跟着内容滚 (或者压根没翻过页), 1 = 刚落到某个控件上 (只画框),
+    // 2 = 已经在同一个控件上、再翻一次又挪不动 (卡在菜单的头/尾), 这时才开始倒计时.
+    // 挪到别的控件就回到 1: 划过去的那一下不算确认, 不会替用户点.
+    var dreamSensor by remember { mutableIntStateOf(0) }
     var autoClickTick by remember { mutableIntStateOf(0) }
 
     // 可见的可选中行会随分组展开/收起变化, 光标与翻页都只在这份列表里走.
@@ -257,24 +258,28 @@ fun ReaderMenuOverlay(
     /**
      * 把光标往 [delta] 方向挪: 先在这一行的横排控件里走 (上翻页向左, 下翻页向右),
      * 走到这一行的头/尾再换到相邻行; 换行时也按方向落到那一行的对应一侧.
+     *
+     * @return 这一下有没有真的挪动光标; 挪不动就是已经卡在菜单的第一个 (往上) 或最后一个 (往下) 控件上.
      */
-    fun moveSelection(delta: Int) {
+    fun moveSelection(delta: Int): Boolean {
         val count = controlCountOf(cursorRow)
         if (count > 1) {
             if (delta > 0 && cursorIndex < count - 1) {
                 cursorIndex += 1
-                return
+                return true
             }
             if (delta < 0 && cursorIndex > 0) {
                 cursorIndex -= 1
-                return
+                return true
             }
         }
         val index = selectableRows.indexOf(cursorRow).coerceAtLeast(0)
         val next = selectableRows[(index + delta).coerceIn(0, selectableRows.lastIndex)]
+        if (next == cursorRow) return false
         cursorRow = next
         // 上翻页选左方控件, 下翻页选右方控件 (用户口径).
         cursorIndex = if (delta > 0) controlCountOf(next) - 1 else 0
+        return true
     }
 
     /** 展开/收起一个分组; 光标落在刚被收起的子控件上时退回该组按钮. */
@@ -371,26 +376,26 @@ fun ReaderMenuOverlay(
         ROW_SPACING to listOf(onSpacingDown, onSpacingUp),
     )
 
-    // 自动单击: 翻页停下后光标停在哪个控件上, 等够时间就替用户点它.
+    // 自动单击: 光标在同一个控件上再翻一次 ([dreamSensor] 数到 2) 才开始倒计时, 等够时间就替用户点它.
     // 光标被翻页挪动 / 内容滚到新的行时, 下面这个 effect 会重新开始倒计时.
     LaunchedEffect(
         gestureEnabled,
         autoClick,
         autoClickDelaySeconds,
-        autoClickArmed,
+        dreamSensor,
         autoClickTick,
         cursorRow,
         cursorIndex,
     ) {
-        if (!gestureEnabled || !autoClick || !autoClickArmed) return@LaunchedEffect
+        if (!gestureEnabled || !autoClick || dreamSensor < 2) return@LaunchedEffect
         delay(autoClickDelaySeconds * 1000L)
         // 等待期间息屏 / 退到后台就不该再替用户点: 他看不见, 动作也不该发生.
         if (lifecycleOwner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) != true) {
             return@LaunchedEffect
         }
         val action = controlsByRow[cursorRow]?.getOrNull(cursorIndex) ?: return@LaunchedEffect
-        // 点完就解除武装, 免得这次点击引起的重组又把它点一遍.
-        autoClickArmed = false
+        // 点完就清掉确认步数, 免得这次点击引起的重组又把它点一遍.
+        dreamSensor = 0
         action()
     }
 
@@ -400,26 +405,32 @@ fun ReaderMenuOverlay(
         BindGestureActions(
             onTap = {
                 // 手动单击了就别再自动点一次.
-                autoClickArmed = false
+                dreamSensor = 0
                 controlsByRow[cursorRow]?.getOrNull(cursorIndex)?.invoke()
             },
             onBack = {
-                autoClickArmed = false
+                dreamSensor = 0
                 onDismiss()
             },
             onScrollBy = { delta ->
-                // 翻页一响就重新武装自动单击 (并取消上一次的倒计时).
-                if (autoClick) {
-                    autoClickArmed = true
-                    autoClickTick += 1
-                }
                 // 内容还能往这个方向滚就滚内容, 已经滚到头就只挪光标 (一次一行).
                 // 还没量出来 (刚打开菜单, 列表高度还是 0) 时一律当还能滚.
                 val measured = listState.layoutInfo.totalItemsCount > 0
                 val atEnd = measured &&
                     (if (delta > 0) !listState.canScrollForward else !listState.canScrollBackward)
-                if (atEnd) moveSelection(if (delta > 0) 1 else -1)
-                else scope.launch { scrollByDp(listState, delta, density) }
+                if (!atEnd) {
+                    // 内容还在滚: 光标跟着内容走, 这一下不算确认 (顺手取消上一次还没落地的单击).
+                    dreamSensor = 0
+                    scope.launch { scrollByDp(listState, delta, density) }
+                } else {
+                    // 已经滚到头: 翻页只挪光标. 挪到别的控件 = 重新从 1 数;
+                    // 卡在菜单头/尾再翻一次才算「再翻一次」, 数到 2 开始倒计时.
+                    val moved = moveSelection(if (delta > 0) 1 else -1)
+                    if (autoClick) {
+                        autoClickTick += 1
+                        dreamSensor = if (moved) 1 else 2
+                    }
+                }
             },
         )
     }
@@ -436,7 +447,7 @@ fun ReaderMenuOverlay(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
-                    autoClickArmed = false
+                    dreamSensor = 0
                 }
             },
     ) {
@@ -637,7 +648,7 @@ fun ReaderMenuOverlay(
                         colors = readerButtonColors(),
                         border = readerButtonBorder(),
                     ) {
-                        Text(text = "文字颜色恢复默认", textAlign = TextAlign.Center)
+                        Text(text = "恢复默认", textAlign = TextAlign.Center)
                     }
                 }
             }

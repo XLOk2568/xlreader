@@ -37,7 +37,8 @@ import java.io.File
 /** 预览用的假书：EpubBook 的构造函数是 internal，同模块里可以直接造。 */
 private val previewBook = EpubBook(
     sourceFile = File("/storage/emulated/0/Books/demo.epub"),
-    dir = File("/storage/emulated/0/Books/demo"),
+    dir = File("/storage/emulated/0/Books/xlrcache/20261212020601"),
+    dirInfoOwner = File("/storage/emulated/0/Books"),
     title = "示例书名",
     author = "示例作者",
     chapterTitles = listOf("第一章 起", "第二章 承", "第三章 转"),
@@ -85,6 +86,7 @@ fun ChapterListScreenPreview() {
     XlReaderTheme {
         ChapterListScreen(
             book = previewBook,
+            cacheDir = previewBook.dir,
             onOpenChapter = {},
             onBack = {},
             onBackToFileList = {},
@@ -114,6 +116,7 @@ fun ChapterScreenPreview() {
         ChapterScreen(
             book = previewBook,
             chapterIndex = 0,
+            cacheDir = previewBook.dir,
             preferences = ReaderPreferences(),
             onPreferencesChange = {},
             onOpenChapter = {},

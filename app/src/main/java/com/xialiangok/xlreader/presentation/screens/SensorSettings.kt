@@ -327,7 +327,7 @@ fun SensorSettingsScreen(
         if (settings.gestures.isEmpty()) {
             item {
                 Text(
-                    text = "还没有手势。点「新增手势」，摆好姿势再点一下屏幕就能录下来。",
+                    text = "还没有手势, 点「新增手势」录制",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -364,10 +364,8 @@ fun SensorPagesScreen(
 
         item {
             Text(
-                text = "只有勾上的页面才会开启手势检测任务；进别的页面会立刻停掉，" +
-                    "一个采样点都不收。\n\n" +
-                    "「正文阅读(菜单)」另外管着阅读菜单里的体感选中光标：不勾它，" +
-                    "菜单开着就只有手指能操作，光标和手势都没有。",
+                text = "只检测勾选的页面\n" +
+                    "「正文阅读(菜单)」不勾, 阅读菜单里就没有体感光标",
                 style = MaterialTheme.typography.bodyExtraSmall,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
@@ -498,8 +496,7 @@ fun SensorGestureDetailScreen(
             Text(
                 // 判定口径讲清楚：当前角度落进这组数字就执行，判定时两侧还会再放宽一点容差，
                 // 所以「填 ±5°」并不等于「必须停在 5° 以内」。
-                text = "当前角度落进这个范围就执行动作（判定时两侧还会各放宽一点容差）。" +
-                    "录制只是给一组初值，这里可以自己调。",
+                text = "角度落进范围就执行, 判定时两侧各留容差",
                 style = MaterialTheme.typography.bodyExtraSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -700,7 +697,7 @@ fun SensorGestureRecordScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = "马上把表摆成要用的姿势\n（保持不动）",
+                        text = "把表摆成要用的姿势\n保持不动",
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -714,13 +711,13 @@ fun SensorGestureRecordScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = "剩余 $secondsLeft 秒\n已采 $samples / ${SensorSettings.MAX_SAMPLES} 个点",
+                        text = "剩余 $secondsLeft 秒 · 已采 $samples / ${SensorSettings.MAX_SAMPLES} 点",
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "单击屏幕立即结束并保存",
+                        text = "单击屏幕立即结束",
                         style = MaterialTheme.typography.bodyExtraSmall,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -734,7 +731,7 @@ fun SensorGestureRecordScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "手表可能没有加速度计，或者刚开始就结束了。",
+                        text = "设备可能没有加速度计, 或刚开始就结束了",
                         style = MaterialTheme.typography.bodyExtraSmall,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -775,7 +772,7 @@ fun SensorGestureRecordScreen(
  *
  * 加速度计严格来说**不需要运行时权限**（Android 只对心率这类身体传感器要 `BODY_SENSORS`），
  * 所以这一页挡住的其实是两种情况：设备没有这个传感器，或系统 / ROM 把它禁用了。
- * 两种都只能去系统设置里确认，于是就给同一套「去系统设置 + 已授权，重新检查」。
+ * 两种都只能去系统设置里确认，于是就给同一套「去系统设置 + 重新检查」。
  */
 @Composable
 fun SensorPermissionScreen(
@@ -789,7 +786,7 @@ fun SensorPermissionScreen(
         item { ListHeader { Text("读不到加速度计", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) } }
         item {
             Text(
-                text = "体感手势要靠加速度计算倾斜角度，现在这台设备上没读到它。",
+                text = "没读到加速度计, 体感手势用不了",
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
@@ -797,8 +794,7 @@ fun SensorPermissionScreen(
         }
         item {
             Text(
-                text = "可能是设备本身没有这个传感器，也可能是系统 / 应用权限里把它关掉了。" +
-                    "应用不访问互联网，传感器数据只在手表本地做判断，不会上传。",
+                text = "设备没有这个传感器, 或系统 / 权限里关掉了",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -815,7 +811,7 @@ fun SensorPermissionScreen(
                 colors = readerButtonColors(),
                 border = readerButtonBorder(),
             ) {
-                Text("去系统设置查看", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                Text("去系统设置", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
         }
         item {
@@ -826,7 +822,7 @@ fun SensorPermissionScreen(
                 colors = readerButtonColors(),
                 border = readerButtonBorder(),
             ) {
-                Text("已授权，重新检查", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                Text("重新检查", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
         }
         item {
@@ -843,7 +839,7 @@ fun SensorPermissionScreen(
 
         item {
             Text(
-                text = "检查路径：设置 → 应用 → XLreader → 权限",
+                text = "设置 → 应用 → XLreader → 权限",
                 style = MaterialTheme.typography.bodyExtraSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -868,23 +864,12 @@ private fun HintText(text: String) {
     )
 }
 
-private const val INTERVAL_HINT =
-    "检测间隔（毫秒）：没触发手势时就一直按这个间隔走。" +
-        "0 表示不节流（每个传感器回调都判定），上限 60000。"
+private const val INTERVAL_HINT = "毫秒 · 0 不节流 · 上限 60000"
 
-private const val REST_HINT =
-    "触发后休息间隔（毫秒）：只影响本轮 —— 这一轮触发了手势就先不采样，" +
-        "歇够这段时间再按检测间隔继续；0 表示不休息。" +
-        "到 5 分钟（300000）再按 ＋ 就是 -1，即触发一次后停止后续检测" +
-        "（离开 / 重进页面或改动设置后恢复）。"
+private const val REST_HINT = "毫秒 · 0 不休息 · -1 只触发一次"
 
 private const val AUTO_CLICK_HINT =
-    "上下翻页停在按钮上会显示选中边框；等待时间内没有再次翻页，就自动单击这个按钮，" +
-        "期间再次翻页会取消本次单击。只对按钮生效，正文内容不参与选中。" +
-        "横排有多个按钮时，上翻页选左边、下翻页选右边。" +
-        "0 秒表示一停就单击（输入上限为 2147483647 秒，即「无限」）。"
+    "滚到底停住才倒计时, 到点自动单击 · 0 立即\n" +
+        "横排时上翻选左, 下翻选右"
 
-private const val RECORD_HINT =
-    "提示：新增手势时先倒计时 3 秒，再在 10 秒内把表摆成要用的姿势；" +
-        "期间单击屏幕可提前结束。只保留这段时间里横滚/俯仰的最大与最小角度，\n\n" +
-        "检测间隔对所有手势通用。"
+private const val RECORD_HINT = "倒计时 3 秒后在 10 秒内摆好姿势, 期间单击屏幕提前结束"

@@ -51,6 +51,8 @@ data class ReaderPreferences(
     val homeHoverBottom: Int = DEFAULT_HOME_HOVER,
     /** 阅读时保持屏幕常亮. */
     val keepScreenOn: Boolean = false,
+    /** 调试日志开关: 只有在设置页打开它, 才会往 data 目录的 log.txt 写日志. */
+    val debug: Boolean = false,
     /** 页面顶部时间的显示方式, 只影响用默认时间的那几页. */
     val timeDisplay: TimeDisplay = TimeDisplay.Phone,
     /** 减少动效. 现在固定开启 (见 `XlReaderTheme`), 字段留着只是不改存储结构. */

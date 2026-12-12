@@ -1,6 +1,7 @@
 package com.xialiangok.xlreader.presentation.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -191,7 +192,7 @@ fun WearListScreen(
 }
 
 /**
- * 页内分隔用的 Spacer, 高度统一取设置里的「大多控件间距」.
+ * 页内分隔用的 Spacer, 高度统一取设置里的「控件间距」.
  *
  * 各页原来各自写死 4/6/8/10/16dp, 现在同一个数值, 改一处就全变.
  * 只给原本就有 Spacer 的地方用, 原先没有的不加, 免得凭空多出一截留白.
@@ -208,11 +209,44 @@ fun ControlSpacer() {
  * [TimeDisplay.None] 什么都不画. 只有没显式传 `timeText` 的页面会走到这里.
  */
 @Composable
-private fun ReaderTimeText() {
+fun ReaderTimeText() {
     when (LocalReaderPreferences.current.timeDisplay) {
         TimeDisplay.Wear -> TimeText()
         TimeDisplay.Phone -> PhoneTimeText()
         TimeDisplay.None -> Unit
+    }
+}
+
+/**
+ * 会把页面切来切去的那一行时间: 「▽ 时间 ▽」/「△ 时间 △」.
+ *
+ * 2026-11-14 起文件列表 / 按钮页、章节目录 / 菜单之间不再靠底部悬浮按钮或紫条切换,
+ * 改成单击顶部这一行 (底部和顶上都不再多占地方):
+ * - 三角朝下 = 这里还能往下进一页, 单击进入;
+ * - 三角朝上 = 当前在附页上, 单击 (或单击列表空白处) 回到上一页;
+ * - 两边的三角一起变向, 不做「右边恒朝下」的装饰.
+ *
+ * 「时间显示」是 None 时不画时间, 只留左边那个三角 (仍然可以单击切换);
+ * WearUI 是库画的弧线时间, 塞不进三角, 那些页面保留原来的切换按钮.
+ */
+@Composable
+fun ReaderTimeToggle(expanded: Boolean, onClick: () -> Unit) {
+    val prefs = LocalReaderPreferences.current
+    val showClock = prefs.timeDisplay == TimeDisplay.Phone
+    val arrow = if (expanded) "△" else "▽"
+    // 三角和时间必须在**同一个** Text 里: 拆成三个 Text 时三角靠各自的 padding 撑间距,
+    // 字距跟数字对不齐, 黑色底块也只盖住中间那截, 看着很脏. 拼成一串交给一个 Text,
+    // 间距、居中和底色就都由它统一管了.
+    val text = if (showClock) "$arrow ${rememberClockTime()} $arrow" else arrow
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = prefs.homeHoverTop.dp, bottom = 4.dp)
+            // 单击整行都能切换, 不要求恰好点在字上.
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        ClockText(text)
     }
 }
 
@@ -232,9 +266,19 @@ private fun ReaderTimeText() {
  * 用纯黑而不是设置里的背景色, AMOLED 上黑像素不发光, 这一块不会变成一块灰板.
  */
 @Composable
-private fun PhoneTimeText() {
+private fun PhoneClockText() {
+    ClockText(rememberClockTime())
+}
+
+/**
+ * 当前的 HH:mm, 每跨过一分钟更新一次.
+ *
+ * 对齐到下一个整分钟再刷新, 不轮询也不每秒重组. 单独抽出来是为了让「三角 + 时间 + 三角」
+ * 能拼成一个字符串交给同一个 Text.
+ */
+@Composable
+private fun rememberClockTime(): String {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    // 对齐到下一个整分钟再刷新, 不轮询也不每秒重组.
     LaunchedEffect(Unit) {
         while (true) {
             delay((60_000L - System.currentTimeMillis() % 60_000L).milliseconds)
@@ -243,6 +287,29 @@ private fun PhoneTimeText() {
     }
     // 默认 24 小时制, 不跟随系统的 12/24 小时设置.
     val formatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    return formatter.format(Date(now))
+}
+
+/** 时间行本体 (纯黑底块 + 居中), 三角和时间共用同一个 Text, 样式完全一致. */
+@Composable
+private fun ClockText(text: String) {
+    Text(
+        text = text,
+        textAlign = TextAlign.Center,
+        // 字号跟随正文 (bodyMedium 就是正文那一档, 见 Theme.kt 的 Typography 重写).
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.Medium,
+        // onSurface 是正文色叠加亮度后的值, 不透明, 不再压暗成次要文字色.
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier
+            .background(ReaderBlack, RectangleShape)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}
+
+/** 单独一行的数字时间 (没有三角), 给不需要切换的页面用. */
+@Composable
+private fun PhoneTimeText() {
     // 离屏幕上沿多远由设置里的「顶部悬浮上边距」决定 (只有 PhoneUI 这一种时间有).
     val topMargin = LocalReaderPreferences.current.homeHoverTop.dp
     Box(
@@ -252,18 +319,7 @@ private fun PhoneTimeText() {
         // 文字水平居中; 黑色底随文字宽度收缩, 不再铺满整行.
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = formatter.format(Date(now)),
-            textAlign = TextAlign.Center,
-            // 字号跟随正文 (bodyMedium 就是正文那一档, 见 Theme.kt 的 Typography 重写).
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            // onSurface 是正文色叠加亮度后的值, 不透明, 不再压暗成次要文字色.
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .background(ReaderBlack, RectangleShape)
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-        )
+        PhoneClockText()
     }
 }
 

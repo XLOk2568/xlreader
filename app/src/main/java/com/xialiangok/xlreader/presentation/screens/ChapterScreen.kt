@@ -85,7 +85,7 @@ private sealed interface ImageState {
  * 和别的页面不同的地方：不显示时间（`timeText = {}`）、不画滚动指示条（见 [WearListScreen]）、
  * 单击正文弹出快捷设置菜单（改的就是设置页那份数据，改完立刻生效）
  *
- * 阅读位置写在书的 `history.txt`，但**只在四个时机写**：加载完这一章 500ms（仅一次）、
+ * 阅读位置写在书的 `bookinfo.xlr`，但**只在四个时机写**：加载完这一章 500ms（仅一次）、
  * 单击正文弹出菜单、切换章节、离开正文页；**滚动本身不写盘**（见 [ChapterBody]）
  *
  * @param chapterIndex 当前章号
@@ -112,11 +112,13 @@ private sealed interface ImageState {
  * @param onSensorEnabledChange 拨动总开关后回写体感设置.
  * @param autoClick 上下翻页自动单击开关.
  * @param autoClickDelaySeconds 翻页停下后等多少秒自动单击 (0 = 立即).
+ * @param cacheDir 解压目录 (根组件从 DirInfo.xlr 认出来的), [EpubBook.dir] 为空时用它读进度.
  */
 @Composable
 fun ChapterScreen(
     book: EpubBook,
     chapterIndex: Int,
+    cacheDir: File?,
     preferences: ReaderPreferences,
     onPreferencesChange: (ReaderPreferences) -> Unit,
     onOpenChapter: (Int) -> Unit,
@@ -156,13 +158,13 @@ fun ChapterScreen(
         mutableStateOf<ChapterState>(ChapterState.Loading)
     }
 
-    LaunchedEffect(book, chapterIndex) {
+    LaunchedEffect(book, chapterIndex, cacheDir) {
         state = ChapterState.Loading
         state = withContext(Dispatchers.IO) {
             runCatching {
                 val blocks = book.loadChapter(chapterIndex)
                 // 只有上次停在同一章时才恢复段落位置
-                val saved = ReadHistory.load(book.dir)
+                val saved = (book.dir ?: cacheDir)?.let { ReadHistory.load(it) }
                 val start = if (saved?.chapter == chapterIndex) saved.item else 0
                 ChapterState.Ready(blocks, start)
             }.getOrElse { ChapterState.Failed(it.message ?: "这一章读不出来") }
@@ -173,14 +175,14 @@ fun ChapterScreen(
 
     when (val current = state) {
         ChapterState.Loading -> NoticeScreen(
-            title = "正在载入",
+            title = "Loading...",
             message = title,
             // 「返回」和系统返回一致：退回文件列表
             onAction = onBackToFileList,
         )
 
         is ChapterState.Failed -> NoticeScreen(
-            title = "这一章打不开",
+            title = "此章节无法打开",
             message = current.message,
             actionLabel = "打开目录",
             onAction = onOpenCatalog,
@@ -411,7 +413,7 @@ private fun ChapterBody(
     }
 
     // 阅读位置只上报给上层，**不在这里写盘**：滚动本身不产生任何文件写入
-    // 真正写 history.txt 只有四个时机——加载完这一章 500ms（见下面那个 effect）、单击正文
+    // 真正写 bookinfo.xlr 只有四个时机——加载完这一章 500ms（见下面那个 effect）、单击正文
     // 弹出菜单、切换章节、离开正文页（打开目录 / 返回文件列表 / 返回手势），后三个走
     // [onSaveProgress]；落盘用根组件的作用域 —— 一旦离开正文页（或切章）本页协程就被取消，
     // 最后那一刻的位置就写不进去了

@@ -1,10 +1,14 @@
 package com.xialiangok.xlreader.data.epub
 
+import com.xialiangok.xlreader.data.file.migrateLegacyDirInfo
+import com.xialiangok.xlreader.data.file.resolveEpubCacheDir
+import com.xialiangok.xlreader.data.file.saveCacheDir
+import com.xialiangok.xlreader.data.file.xlrCacheParent
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
-/** 同名目录当前的状态。 */
+/** 解压目录当前的状态。 */
 enum class ExtractStatus {
     /** 还没有解压过。 */
     Missing,
@@ -12,12 +16,12 @@ enum class ExtractStatus {
     /** 已经有一份完整的解压结果，可以直接读。 */
     Complete,
 
-    /** 同名目录存在，但不是本应用解压的（可能是用户自己的文件夹）。 */
+    /** 解压目录存在，但不是本应用解压的（外人放进来的目录 / 写不全的缓存）。 */
     Foreign,
 }
 
 /**
- * 把 epub 解压到它**同名的目录**里，之后所有读取都走普通文件。
+ * 把 epub 解压到**它所在目录下的 `xlrcache/年月日时分秒/`**，之后所有读取都走普通文件。
  *
  * 这样做的好处：
  * - 不再往应用缓存目录（`cacheDir`）里堆东西，解压结果就在用户自己的存储位置上，
@@ -25,6 +29,11 @@ enum class ExtractStatus {
  * - 按章惰性读取时直接读一个文件即可，不必每次重新开 ZIP；
  * - 图片可以直接用 `BitmapFactory.decodeFile` + `inSampleSize` 两遍读取降采样，
  *   **不必把压缩字节先读进内存**，对手表这种内存紧张的环境很关键。
+ *
+ * 具体是哪个目录记在并排的 `DirInfo.xlr`（`sorting.<文件名>.bandingCacheDir`）里，见
+ * `data/file/DirInfo.kt`。第一次解压新建一个时间戳目录；之后「更新缓存」只在那同一个目录里
+ * 覆盖写，不再换目录 —— 用户要知道一本本书的缓存在哪儿，一个名字一直不变最省事。
+ * 老版本解压在同名目录里的缓存，[cacheDirFor] 会继续沿用，第一次更新时再挪进 `xlrcache`。
  *
  * 代价是磁盘占用：解压后通常比 epub 本身大（压缩比没了）。这是刻意的取舍。
  */
@@ -34,7 +43,7 @@ internal object EpubExtractor {
      * 解压完成的标记文件；没有它说明目录不是（或不完整是）本应用解压出来的。
      *
      * 内容形如 `ok 1f3c9a2b`：后面那个是这次解压的**代次**，
-     * 用来让解压目录里的解析索引（[EpubIndex]）跟着缓存走 —— 重新解压换了目录和代次，
+     * 用来让解压目录里的解析索引（[EpubIndex]）跟着缓存走 —— 重新解压换了代次，
      * 旧索引自然失效。（更早的版本只写了 `ok`，那种标记被当作代次 `ok`，索引照样能用。）
      */
     private const val MARKER = ".xlreader_complete"
@@ -54,6 +63,9 @@ internal object EpubExtractor {
     /** 解压中的临时目录前缀（换缓存时的旧目录备份也用这个前缀）。 */
     private const val STAGING_PREFIX = ".xlreader_staging-"
 
+    /** 老版本的阅读进度文件名（2026-12-12 起进度改记在 bookinfo.xlr）; 只用来别把它当成多余文件删掉. */
+    private const val LEGACY_PROGRESS_NAME = "history.txt"
+
     /** 解压后允许的最大总字节数，防止畸形/恶意 epub 把存储撑爆。 */
     private const val MAX_TOTAL_BYTES = 1L * 1024 * 1024 * 1024
 
@@ -62,9 +74,12 @@ internal object EpubExtractor {
 
     private const val COPY_BUFFER = 64 * 1024
 
-    /** 同名目录：`书.epub` → `书/`。 */
-    fun targetDirFor(epub: File): File =
-        File(epub.parentFile, epub.nameWithoutExtension)
+    /**
+     * 这本 epub 的解压目录：`xlrcache/时间戳`，认路规则见 [resolveEpubCacheDir]。
+     *
+     * 只算路径、不建目录（读索引、问缓存状态都要走它，得便宜）。
+     */
+    fun cacheDirFor(epub: File): File = resolveEpubCacheDir(epub)
 
     /**
      * 解压出来的图片统一加这个结尾：`pic.jpg` → `pic.jpg.xlr`。
@@ -110,9 +125,9 @@ internal object EpubExtractor {
             .lastOrNull { it.isNotEmpty() }
     }
 
-    /** 同名目录当前处于哪种状态。 */
+    /** 这本 epub 的解压目录当前处于哪种状态。 */
     fun status(epub: File): ExtractStatus {
-        val target = targetDirFor(epub)
+        val target = cacheDirFor(epub)
         return when {
             !target.exists() -> ExtractStatus.Missing
             isComplete(target) -> ExtractStatus.Complete
@@ -131,7 +146,7 @@ internal object EpubExtractor {
         // 拿不到修改时间就没法比对，宁可多问一次。
         if (current <= 0L) return false
 
-        val stamp = File(targetDirFor(epub), STAMP)
+        val stamp = File(cacheDirFor(epub), STAMP)
         if (!stamp.isFile) return false
 
         val text = runCatching { stamp.readText() }.getOrNull() ?: return false
@@ -155,7 +170,9 @@ internal object EpubExtractor {
      * 表示「这个版本的缓存我认了，下次别再问」。
      */
     fun writeStamp(epub: File): Boolean {
-        val target = targetDirFor(epub)
+        // 先把老版本的数据并进 DirInfo.xlr, 免得认出一个新目录、把老缓存晾在那儿.
+        epub.parentFile?.let { migrateLegacyDirInfo(it) }
+        val target = cacheDirFor(epub)
         if (!target.isDirectory) return false
         return runCatching {
             File(target, STAMP)
@@ -164,9 +181,9 @@ internal object EpubExtractor {
         }.getOrDefault(false)
     }
 
-    /** 同名目录被别的程序占用时的提示语。 */
+    /** 解压目录被别的程序占用时的提示语。 */
     fun foreignDirectoryMessage(epub: File): String =
-        "同名目录已存在，但它不是本应用解压的：\n${targetDirFor(epub).name}\n" +
+        "解压目录已存在，但它不是本应用解压的：\n${cacheDirFor(epub).name}\n" +
             "请把它改名或删除后重试。"
 
     /**
@@ -178,20 +195,20 @@ internal object EpubExtractor {
      * 约定：
      * - 已有完整缓存且 `force = false` → 直接复用，**不重复解压**；
      * - 不存在 → 解压到临时目录，成功后**原子改名**为目标目录；
-     * - 存在但不是本应用解压的 → 报错，**绝不删除用户的目录**（`force` 也不行）；
-     * - 重新解压时，旧的 `history.txt` 会被保留下来，**阅读进度不会丢**。
+     * - 存在但不是本应用解压的 → 报错，**绝不删除别人的目录**（`force` 也不行）；
+     * - 重新解压时，旧目录里的阅读进度（`bookinfo.xlr`）会被保留下来，**阅读进度不会丢**。
      */
     fun ensureExtracted(
         epub: File,
         force: Boolean = false,
         onProgress: (Float) -> Unit = {},
     ): File {
-        val target = targetDirFor(epub)
+        val target = cacheDirFor(epub)
 
         if (!force && isComplete(target)) return target
 
         if (target.exists() && !isComplete(target)) {
-            // 同名目录已存在但没有我们的完成标记。这可能是用户自己的文件夹，
+            // 解压目录已存在但没有我们的完成标记。这可能是外人自己放进来的文件夹，
             // 删掉它属于破坏用户数据，所以只报错，让用户自己决定怎么处理。
             throw EpubParseException(foreignDirectoryMessage(epub))
         }
@@ -201,8 +218,13 @@ internal object EpubExtractor {
         if (!parent.isDirectory) throw EpubParseException("电子书所在目录不可访问")
         if (!parent.canWrite()) throw EpubParseException("没有写入权限，无法解压")
 
-        cleanupStaleStaging(parent)
-        val staging = File(parent, STAGING_PREFIX + System.nanoTime())
+        // 临时目录放在 xlrcache 里: 和最终目录同层, rename 才是一次改名而不是跨目录搬整本书.
+        val cacheParent = xlrCacheParent(parent)
+        if (!cacheParent.isDirectory && !cacheParent.mkdirs()) {
+            throw EpubParseException("无法创建解压目录：${cacheParent.name}")
+        }
+        cleanupStaleStaging(cacheParent)
+        val staging = File(cacheParent, STAGING_PREFIX + System.nanoTime())
         try {
             if (!staging.mkdirs()) throw EpubParseException("无法创建解压目录")
             extractInto(epub, staging, onProgress)
@@ -221,15 +243,18 @@ internal object EpubExtractor {
             throw EpubParseException("解压失败：${e.message ?: e::class.simpleName}")
         }
 
-        swapIn(staging = staging, target = target, parent = parent)
+        swapIn(staging = staging, target = target)
         // 记下这次解压对应的是哪个版本的 epub，下次就不用再问要不要更新了。
         writeStamp(epub)
+        // 解压目录是新建的（也可能是从同名目录挪过来的老缓存）: 把路径记进 DirInfo.xlr.
+        saveCacheDir(epub, target)
         onProgress(1f)
         return target
     }
 
     /**
-     * 增量更新解压结果：只把「和缓存里对不上」的条目补写进去，另外清掉新版里已经没有的文件。
+     * 增量更新解压结果：**就在原来那个解压目录里**只把「和缓存里对不上」的条目补写进去，
+     * 另外清掉新版里已经没有的文件。
      *
      * 为什么不让用户重新完整解压：原书更新通常只动了目录和少数章节，整本重解压要把几百 MB
      * 的正文和插图重新写一遍，在手表上是要等很久的。这里按「同名文件大小和包内条目一致就
@@ -239,12 +264,12 @@ internal object EpubExtractor {
      * 下次解析会按新内容重新读一遍 OPF 与目录，不会拿着旧章节表去读新文件。
      *
      * 没有完整缓存可增量时退化成整本解压（等价于 [ensureExtracted] 的 `force = true`）。
-     * 阅读进度（`history.txt`）不受影响。
+     * 阅读进度（`bookinfo.xlr`）不受影响。
      *
      * @param onProgress 进度 0f..1f，会在后台线程回调；只统计真正解压的字节。
      */
     fun updateExtracted(epub: File, onProgress: (Float) -> Unit = {}): File {
-        val target = targetDirFor(epub)
+        val target = cacheDirFor(epub)
         if (!isComplete(target)) return ensureExtracted(epub, force = true, onProgress = onProgress)
 
         // 新版里该有的相对路径（含图片加的 [IMAGE_SUFFIX]），用来找出该清掉的旧文件。
@@ -281,6 +306,7 @@ internal object EpubExtractor {
         pruneStale(target, keep)
         markerOf(target).writeText("ok ${newGeneration()}\n")
         writeStamp(epub)
+        saveCacheDir(epub, target)
         onProgress(1f)
         return target
     }
@@ -291,8 +317,9 @@ internal object EpubExtractor {
      * 已有旧目录时先把它改名成备份，而不是直接删 —— 万一新目录改名失败，
      * 还能把旧的换回去，不至于把用户的书弄成「打不开」。
      */
-    private fun swapIn(staging: File, target: File, parent: File) {
+    private fun swapIn(staging: File, target: File) {
         if (!target.exists()) {
+            target.parentFile?.mkdirs()
             if (!staging.renameTo(target)) {
                 staging.deleteRecursively()
                 throw EpubParseException("无法把解压结果移动到：${target.name}")
@@ -300,6 +327,8 @@ internal object EpubExtractor {
             return
         }
 
+        val parent = target.parentFile
+            ?: throw EpubParseException("无法替换已存在的解压目录：${target.name}")
         val backup = File(parent, STAGING_PREFIX + "old-" + System.nanoTime())
         if (!target.renameTo(backup)) {
             staging.deleteRecursively()
@@ -434,7 +463,11 @@ internal object EpubExtractor {
      * 但删了就等于把用户读到哪儿、以及下次打开的秒开能力一起删了。
      */
     private fun pruneStale(target: File, keep: Set<String>) {
-        val own = setOf(MARKER, STAMP, EpubIndex.FILE_NAME, ReadHistory.FILE_NAME)
+        // 老版本的 history.txt 也留着: 增量更新时还没被 ReadHistory 迁移掉的那份进度不能删.
+        val own = setOf(
+            MARKER, STAMP, EpubIndex.FILE_NAME, ReadHistory.FILE_NAME,
+            LEGACY_PROGRESS_NAME, "${ReadHistory.FILE_NAME}.tmp",
+        )
         val stale = target.walkTopDown()
             .filter { it.isFile && it.name !in own }
             .filter { it.relativeTo(target).path.replace(File.separatorChar, '/') !in keep }

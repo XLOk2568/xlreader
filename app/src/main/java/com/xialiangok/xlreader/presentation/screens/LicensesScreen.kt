@@ -48,8 +48,7 @@ fun LicensesScreen(onBack: () -> Unit) {
         }
         item {
             Text(
-                text = "本应用不访问互联网、不采集数据。以下项目随应用一同分发" +
-                    "除 NanoHTTPD 使用 BSD-3-Clause 外均为 Apache License 2.0，当然本项目是MIT协议",
+                text = "感谢这些开源项目" ,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth(),

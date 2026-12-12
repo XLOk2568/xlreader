@@ -239,7 +239,7 @@ fun SettingsScreen(
       // 页内分隔 Spacer 的统一高度, 0..999, 可以内联直接填整数.
       item(key = "layout.controlSpacing") {
         NumberStepRow(
-          label = "大多控件间距",
+          label = "控件间距",
           value = preferences.controlSpacing,
           inputRange = ReaderPreferences.MIN_CONTROL_SPACING..ReaderPreferences.MAX_CONTROL_SPACING,
           onValueChange = { onPreferencesChange(preferences.copy(controlSpacing = it)) },
@@ -275,15 +275,6 @@ fun SettingsScreen(
     }
 
     item {
-      ListSubHeader {
-        Text(
-          text = "显示",
-          modifier = Modifier.fillMaxWidth(),
-          textAlign = TextAlign.Center
-        )
-      }
-    }
-    item {
       // 动效是全应用固定关掉的 (见 theme/Theme.kt), 所以这里只作展示.
       SwitchButton(
         checked = true,
@@ -308,7 +299,7 @@ fun SettingsScreen(
     }
     // ---- 时间显示: Wear 原生弧形 / 无弧度数字 / 不显示 ----
     item(key = "display.time.toggle") {
-      ExpandButton("时间显示 ${preferences.timeDisplay.label}", timeDisplayExpanded) {
+      ExpandButton("时间显示:${preferences.timeDisplay.label}", timeDisplayExpanded) {
         timeDisplayExpanded = !timeDisplayExpanded
       }
     }
@@ -325,7 +316,7 @@ fun SettingsScreen(
               border = readerButtonBorder(),
             ) {
               Text(
-                text = if (selected) "✓ ${mode.label}" else mode.label,
+                text = if (selected) "Used:${mode.label}" else mode.label,
                 color = if (selected) {
                   MaterialTheme.colorScheme.primary
                 } else {
@@ -335,15 +326,6 @@ fun SettingsScreen(
             }
           }
         }
-      }
-    }
-    item {
-      ListSubHeader {
-        Text(
-          text = "体感手势(测试)",
-          modifier = Modifier.fillMaxWidth(),
-          textAlign = TextAlign.Center
-        )
       }
     }
     item {
@@ -370,24 +352,25 @@ fun SettingsScreen(
       }
     }
     item {
-      ListSubHeader {
-        Text(
-          text = "局域网",
-          modifier = Modifier.fillMaxWidth(),
-          textAlign = TextAlign.Center
-        )
+      // 调试日志总开关: 关着时 log.txt 完全不写 (包括崩溃堆栈), 只在新包排查问题时打开.
+      SwitchButton(
+        checked = preferences.debug,
+        onCheckedChange = { onPreferencesChange(preferences.copy(debug = it)) },
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(text = "调试日志", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
       }
     }
     item {
-      // 局域网文件管理的地址 / 端口 / 密码存在 data 目录的 lanip.txt.xlr 里,
-      // 内容不多但需要配着看, 所以单独开一页.
+      // 局域网文件管理只让用户改登录密码, 存在 shared_prefs 的 lanip.txt.xlr 里,
+      // 内容不多但单独开一页更清楚.
       Button(
         onClick = {
-          // 单击这一项才去建 lanip.txt.xlr: 文件不存在就写一份默认的
-          // (地址 192.168.888.888:8888 + key{88888888}); 已存在就原样保留, 不覆盖用户手改的内容.
+          // 单击这一项才去建 lanip.txt.xlr: 文件不存在就写一份默认的 (key 88888888);
+          // 已存在就原样保留, 不覆盖用户手改的内容.
           // 用户口径是「单击无线局域网设置时检测存不存在」, 不是 App 启动时建.
           // 写失败不在这里提示, 下一页 (lanip.kt) 会把失败原因显示出来并记进 log.txt.
-          appendAppLog(context, "点击无线局域网设置")
+          if (preferences.debug) appendAppLog(context, "点击无线局域网设置")
           runCatching { ensureLanIpFile(appDataDir(context)) }
           onOpenLanIp()
         },
@@ -397,15 +380,6 @@ fun SettingsScreen(
         border = readerButtonBorder(),
       ) {
         Text(text = "无线局域网设置", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-      }
-    }
-    item {
-      ListSubHeader {
-        Text(
-          text = "备份与还原",
-          modifier = Modifier.fillMaxWidth(),
-          textAlign = TextAlign.Center
-        )
       }
     }
     item {
@@ -478,5 +452,5 @@ private fun ExpandButton(
 }
 
 private const val FONT_HINT =
-  "提示：为提供更流畅的体验「减少动效」强制开启\n\n" +
-          "屏幕亮度与文字亮度在阅读界面里调：单击正文即可弹出快捷菜单。"
+  "「减少动效」固定开启\n" +
+          "亮度: 单击正文弹出阅读菜单"

@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -28,6 +29,7 @@ import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListSubHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import com.xialiangok.xlreader.data.TimeDisplay
 import com.xialiangok.xlreader.data.epub.EpubBook
 import com.xialiangok.xlreader.data.epub.ReadHistory
 import com.xialiangok.xlreader.data.epub.ReadingPosition
@@ -43,6 +45,7 @@ import com.xialiangok.xlreader.presentation.theme.readerButtonColors
 import com.xialiangok.xlreader.presentation.theme.readerCardBorder
 import com.xialiangok.xlreader.presentation.theme.readerCardColors
 import com.xialiangok.xlreader.presentation.theme.rgbColor
+import java.io.File
 
 /** 列表项的 key：靠它把「屏幕上正中央的那一项」反查回具体章节。 */
 private const val CHAPTER_KEY_PREFIX = "chapter:"
@@ -60,14 +63,16 @@ private val MenuBarHorizontalPadding = 10.dp
  * 打开一本书时只解析到这一层：书名、作者、章节名。正文一个字都还没读，
  * 点进某一章才会去读那一章。
  *
- * 如果 `history.txt` 里有上次读到的位置，列表顶部会出现「继续阅读」。
+ * 如果 `bookinfo.xlr` 里有上次读到的位置，列表顶部会出现「继续阅读」。
  *
- * 顶上钉着一根紫色的长条，它是这一页的开关（[WearListScreen] 的 `header`，不跟内容一起滚）：
- * - 目录模式（默认）：紫条上写「菜单 ▾」，下面就是可滚动的书名与章节列表；
- * - 单击紫条：目录整个藏起来，换成三个按钮——「数字跳转章节」（打开
- *   [ChapterListScreenNumber]，输入第几节就跳到第几节）、「返回」（关掉目录、回到进来时那一章）、
- *   「返回文件目录」（离开这本书、回文件列表），此时紫条上写「✕」；
- * - 再单击紫条：菜单收起，目录回来。
+ * 顶上是这一页的开关 (不跟内容一起滚)。2026-11-14 起手机样式的时间行「▽ 时间 ▽」直接
+ * 兼任开关: 单击在「目录」和「三个按钮」之间切换, 切到按钮时两个三角都变成 △; 时间是 none 时
+ * 只显示那个三角。WearUI 的弧形时间塞不进三角, 那种模式下仍保留原来那根紫色长条:
+ * - 目录模式（默认）：下面就是可滚动的书名与章节列表;
+ * - 单击开关：目录整个藏起来，换成按钮——「数字跳转章节」（打开
+ *   [ChapterListScreenNumber]，输入第几节就跳到第几节）、「定位当前章节」（滚回正在读的那一章）、
+ *   「返回」（关掉目录、回到进来时那一章）、「返回文件目录」（离开这本书、回文件列表）;
+ * - 再单击开关：菜单收起，目录回来，并回到开菜单前滑到的位置。
  *
  * 这一页是正文页「打开目录」打开的：所以**返回 = 关掉目录、回到进来时那一章**，
  * 不会一路退出这本书、落到文件列表上；要回文件列表用「返回文件目录」。
@@ -76,10 +81,12 @@ private val MenuBarHorizontalPadding = 10.dp
  * @param onBack 关掉目录，回到进来时那一章。
  * @param onBackToFileList 返回文件列表（明确要离开这本书时才走这里）。
  * @param onOpenNumber 打开数字跳章页（「数字跳转章节」按钮）。
+ * @param cacheDir 解压目录（根组件从 DirInfo.xlr 认出来的），[EpubBook.dir] 为空时用它读进度。
  */
 @Composable
 fun ChapterListScreen(
     book: EpubBook,
+    cacheDir: File?,
     onOpenChapter: (Int) -> Unit,
     onBack: () -> Unit,
     onBackToFileList: () -> Unit,
@@ -90,10 +97,15 @@ fun ChapterListScreen(
     // 当前章颜色与顶上紫条颜色都跟着设置走, 页面本身不再写死色值.
     val prefs = LocalReaderPreferences.current
     val currentChapterColor = rgbColor(prefs.effectiveCurrentChapterColor)
+    // PhoneUI / None 用顶部「▽ 时间 ▽」这一行切换目录与按钮菜单; WearUI 是库画的弧形时间,
+    // 塞不进三角, 保留原来的紫条.
+    val timeToggle = prefs.timeDisplay != TimeDisplay.Wear
 
     var saved by remember(book) { mutableStateOf<ReadingPosition?>(null) }
-    LaunchedEffect(book) {
-        saved = withContext(Dispatchers.IO) { ReadHistory.load(book.dir) }
+    LaunchedEffect(book, cacheDir) {
+        saved = (book.dir ?: cacheDir)?.let { readDir ->
+            withContext(Dispatchers.IO) { ReadHistory.load(readDir) }
+        }
     }
 
     // 章节名列表是稳定的，避免每次重组都重建。
@@ -103,17 +115,51 @@ fun ChapterListScreen(
     val currentChapter = resume?.chapter
 
     // 列表前两项是书名与副标题；有「继续阅读」卡片时整体再往后挪一位。
+    // 有紫条时列表第一项是上边距 Spacer, 再 +1; 用时间行时上下边距由骨架的 contentPadding 处理, 不算这一项。
     // 这样打开目录时会**自动停在正在读的那一章**，不用用户自己翻。
-    // （顶上那根紫条是钉在列表外面的，所以这里不用把它算进去；列表第一项是上边距 Spacer，再 +1。）
     val headerItems = 2 + (if (resume != null) 1 else 0)
-    val scrollTarget = currentChapter?.let { 1 + headerItems + it } ?: 0
+    val topItems = if (timeToggle) 0 else 1
+    val chapterTarget = currentChapter?.let { topItems + headerItems + it } ?: 0
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
-    // 菜单开着没有：默认关着（页面显示目录），点紫条开、再点一次关。
+    // 菜单开着没有：默认关着（页面显示目录），点时间行 / 紫条开、再点一次关。
     var menuOpen by remember(book) { mutableStateOf(false) }
+    // 开菜单前目录停在哪儿：关菜单时回到这里 (用户口径: 保存刚刚滑动的位置, 不复位到当前章).
+    var catalogIndex by remember(book) { mutableIntStateOf(0) }
+    // 要滚到哪一项 / 什么时候滚一次: tick 变化就触发一次滚动.
+    var targetIndex by remember(book) { mutableIntStateOf(0) }
+    var scrollTick by remember(book) { mutableIntStateOf(0) }
+
+    // 刚打开目录 / 进度从文件里读出来后, 自动停在正在读的那一章; 之后用户自己滑到哪儿就是哪儿.
+    LaunchedEffect(currentChapter) {
+        if (!menuOpen) {
+            targetIndex = chapterTarget
+            scrollTick += 1
+        }
+    }
+
+    /** 目录 / 按钮菜单来回切; 关菜单时回到开菜单前滑到的位置. */
+    fun toggleMenu() {
+        if (menuOpen) {
+            targetIndex = catalogIndex
+            menuOpen = false
+        } else {
+            catalogIndex = listState.firstVisibleItemIndex
+            targetIndex = 0
+            menuOpen = true
+        }
+        scrollTick += 1
+    }
+
+    /** 菜单里的「定位当前章节」: 收起菜单并滚到正在读的那一章. */
+    fun locateCurrentChapter() {
+        targetIndex = chapterTarget
+        menuOpen = false
+        scrollTick += 1
+    }
 
     // 体感手势：单击 = 打开屏幕上正中央的那一项（含「继续阅读」卡片），
     // 返回 = 关掉目录、回到进来时那一章（和系统返回手势同一条路），翻页 = 按像素（dp）滚动。
@@ -134,18 +180,24 @@ fun ChapterListScreen(
     )
 
     WearListScreen(
-        // 目录页不显示系统时间 (正文页同样是 timeText = {}).
-        timeText = {},
-        // saved 从 null 变成有值时重算一次滚动位置；开合菜单时也要复位
-        // （菜单里只有三个按钮，不复位的话回来时会停在菜单那几项的位置上）。
-        resetKey = saved to menuOpen,
-        startIndex = if (menuOpen) 0 else scrollTarget,
+        // 用时间行时它是这一页的开关; WearUI 下目录页照旧不显示系统时间 (正文页同样是 timeText = {}).
+        timeText = if (timeToggle) {
+            { ReaderTimeToggle(expanded = menuOpen, onClick = { toggleMenu() }) }
+        } else {
+            {}
+        },
+        // 滚动由 scrollTick / targetIndex 自己管: 切换菜单时保留目录位置, 定位当前章时才复位.
+        resetKey = scrollTick,
+        startIndex = targetIndex,
         listState = listState,
-        // 顶上那根紫条：钉住不动，单击在「目录」和「三个按钮」之间切换。
-        header = { MenuBar(menuOpen) { menuOpen = !menuOpen } },
+        // WearUI 下顶上那根紫条: 钉住不动，单击在「目录」和「三个按钮」之间切换。
+        header = if (timeToggle) null else {
+            { MenuBar(menuOpen) { toggleMenu() } }
+        },
     ) {
-        // 上边距用列表首项 Spacer 充当, 这样紫条能贴着屏幕顶部, 留白只加在列表内容上.
-        item { Spacer(Modifier.height(prefs.marginTop.dp)) }
+        // 有紫条时上边距用列表首项 Spacer 充当, 这样紫条能贴着屏幕顶部, 留白只加在列表内容上;
+        // 用时间行时上下边距交给骨架处理, 不再额外加 Spacer.
+        if (!timeToggle) item { Spacer(Modifier.height(prefs.marginTop.dp)) }
 
         if (menuOpen) {
             item {
@@ -157,6 +209,18 @@ fun ChapterListScreen(
                     border = readerButtonBorder(),
                 ) {
                     Text("数字跳转章节", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            // 关菜单会回到开菜单前的滑动位置, 所以「跳回正在读的那一章」单独给一个按钮.
+            item {
+                Button(
+                    onClick = { locateCurrentChapter() },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RectangleShape,
+                    colors = readerButtonColors(),
+                    border = readerButtonBorder(),
+                ) {
+                    Text("定位当前章节", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 }
             }
             item {
@@ -280,8 +344,8 @@ fun ChapterListScreen(
             }
         }
 
-        // 下边距同理, 用列表末尾 Spacer 充当, 目录和按钮两个列表都有.
-        item { Spacer(Modifier.height(prefs.marginBottom.dp)) }
+        // 下边距同理, 有紫条时用列表末尾 Spacer 充当 (目录和按钮两个列表都有); 用时间行时交给骨架.
+        if (!timeToggle) item { Spacer(Modifier.height(prefs.marginBottom.dp)) }
     }
 }
 
