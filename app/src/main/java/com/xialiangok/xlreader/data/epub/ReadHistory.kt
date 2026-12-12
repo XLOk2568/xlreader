@@ -26,18 +26,22 @@ data class ReadingPosition(
  *
  * ```json
  * {
- *   "1": { "chapter": 3, "item": 12 }
+ *   "lastbookhistory": { "chapter": 3, "item": 12 }
  * }
  * ```
  *
- * 键是**章号**，值是那一个章节里读到的位置。正常阅读只会有一个键（正在读的那一章），
- * 保留成对象是为了以后能按章各记一份，同时手改时也看得出是哪一章。
+ * 进度放在 `lastbookhistory` 这一项里、而不是直接铺在根上：以后还要记别的东西
+ * （书签、标注、上次读到的时间……），根上留得住位置，加一项就行，
+ * 不用再把老文件整份改成新结构。
  * 老版本的 `history.txt`（`chapter=` / `item=` 两行）读到时会自动转过来并删掉。
  */
 object ReadHistory {
 
     /** 文件名。解压器在「更新缓存」时要靠它把进度带过去，所以是 internal 而不是 private。 */
     internal const val FILE_NAME = "bookinfo.xlr"
+
+    /** 进度在 [FILE_NAME] 根上的键名. */
+    private const val KEY = "lastbookhistory"
 
     /** 老版本的文件名，只在迁移时用。 */
     private const val LEGACY_FILE_NAME = "history.txt"
@@ -57,35 +61,35 @@ object ReadHistory {
         val file = File(bookDir, FILE_NAME)
         if (!file.isFile) return null
         return runCatching {
-            val root = JsonText.parse(file.readText()).jsonObject()
-            // 只认章号是整数的键（手改时可能多写了别的说明）；挑章号最大的那个,
-            // 也就是「正在读的那一章」—— 正常只有一条。
-            root.entries
-                .mapNotNull { (key, value) ->
-                    val chapter = key.trim().toIntOrNull() ?: return@mapNotNull null
-                    val item = value.jsonObject()["item"].jsonInt() ?: return@mapNotNull null
-                    if (chapter >= 0) ReadingPosition(chapter, item.coerceAtLeast(0)) else null
-                }
-                .maxByOrNull { it.chapter }
+            val progress = JsonText.parse(file.readText()).jsonObject()[KEY].jsonObject()
+            val chapter = progress["chapter"].jsonInt() ?: return null
+            val item = progress["item"].jsonInt() ?: return null
+            if (chapter >= 0) ReadingPosition(chapter, item.coerceAtLeast(0)) else null
         }.getOrNull()
     }
 
-    /** 整文件覆写：只留一个键（这次读到的那一章），不把别的章的旧记录留着. */
+    /**
+     * 只改根上的 `lastbookhistory`, 其它项原样保留 —— 这份文件以后还要记别的东西
+     * （书签、标注……), 写进度不能把它们冲掉.
+     */
     private fun writeTo(bookDir: File, position: ReadingPosition) {
-        val json = linkedMapOf<String, Any?>(
-            position.chapter.toString() to linkedMapOf(
-                "chapter" to position.chapter,
-                "item" to position.item,
-            ),
+        val file = File(bookDir, FILE_NAME)
+        val root = runCatching {
+            JsonText.parse(file.readText()).jsonObject().toMutableMap()
+        }.getOrElse { LinkedHashMap() }
+        root[KEY] = linkedMapOf(
+            "chapter" to position.chapter,
+            "item" to position.item,
         )
-        val target = File(bookDir, FILE_NAME)
+        val text = JsonText.stringify(root) + "\n"
+
         // 先写临时文件再整体换过去: 写到一半断电也不会留下一份读不出来的进度.
         val temp = File(bookDir, "$FILE_NAME.tmp")
-        temp.writeText(JsonText.stringify(json) + "\n")
-        if (!temp.renameTo(target)) {
+        temp.writeText(text)
+        if (!temp.renameTo(file)) {
             // Windows 上目标已存在时 rename 会失败: 换不成也照样把内容写进去.
             temp.delete()
-            target.writeText(JsonText.stringify(json) + "\n")
+            file.writeText(text)
         }
     }
 
